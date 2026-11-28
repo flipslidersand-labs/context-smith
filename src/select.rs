@@ -215,7 +215,7 @@ fn classify_seed(
         return Ok(Seed::Missing);
     };
     Ok(match repo.read_indexed(git_index, Path::new(&rel)) {
-        Ok(content) if content.trim().is_empty() => Seed::Blank,
+        Ok(content) if crate::embed::is_blank_text(&content) => Seed::Blank,
         Ok(_) => Seed::Usable,
         Err(e) => Seed::Unreadable(repo.root().join(&rel), e.to_string()),
     })
