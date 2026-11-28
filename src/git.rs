@@ -43,16 +43,6 @@ pub(crate) fn is_path_escape(e: &std::io::Error) -> bool {
     e.get_ref().is_some_and(|inner| inner.is::<PathEscape>())
 }
 
-/// Read `path` as UTF-8 text only if its fully resolved target lies inside
-/// `canonical_root` and has no `.git` path component at any depth (#202).
-/// Refusals carry a [`PathEscape`] payload. Symlinks, `..` and symlinked
-/// directories are all resolved by canonicalize immediately before the read.
-pub(crate) fn read_within_root(canonical_root: &Path, path: &Path) -> std::io::Result<String> {
-    let bytes = read_bytes_within_root(canonical_root, path)?;
-    String::from_utf8(bytes)
-        .map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidData, e.to_string()))
-}
-
 /// True if `rel` has an entry at any stage (0 = normal, 1-3 = unresolved merge
 /// conflict) in `idx`. A conflicted file has no stage-0 entry but is still
 /// tracked by git, so it must count; a file removed with `git rm --cached` has
@@ -108,20 +98,12 @@ fn path_has_symlink_component(canonical_root: &Path, path: &Path) -> bool {
 /// `ErrorKind::FileTooLarge` before any content is read (#567). Provisional.
 pub(crate) const MAX_FILE_BYTES: u64 = 4 * 1024 * 1024;
 
-pub(crate) fn read_bytes_within_root(
-    canonical_root: &Path,
-    path: &Path,
-) -> std::io::Result<Vec<u8>> {
-    read_bytes_within_root_with(
-        canonical_root,
-        path,
-        &std::cell::OnceCell::new(),
-        MAX_FILE_BYTES,
-    )
-}
-
-/// Like [`read_bytes_within_root`], but reuses a lazily opened git index across
-/// calls (one open per scan instead of one per tracked symlink).
+/// Read `path` as bytes only if its fully resolved target lies inside
+/// `canonical_root` and has no `.git` path component at any depth (#202).
+/// Refusals carry a [`PathEscape`] payload. Symlinks, `..` and symlinked
+/// directories are all resolved by canonicalize immediately before the read.
+/// `index` is a lazily opened git index reused across calls (one open per scan
+/// instead of one per tracked symlink).
 fn read_bytes_within_root_with(
     canonical_root: &Path,
     path: &Path,
@@ -256,10 +238,20 @@ impl GitRepo {
         })
     }
 
-    /// Validated read of a tracked file (relative to the repo root). Refuses
-    /// targets outside the repo or under `.git`, regardless of file mode.
+    /// Validated read of a tracked file (relative to the repo root) as UTF-8
+    /// text. Refuses targets outside the repo or under `.git`, regardless of
+    /// file mode (#202); refusals carry a [`PathEscape`] payload. Symlinks, `..`
+    /// and symlinked directories are all resolved by canonicalize immediately
+    /// before the read.
     pub(crate) fn read_tracked(&self, rel: &Path) -> std::io::Result<String> {
-        read_within_root(&self.canonical_root, &self.root.join(rel))
+        let bytes = read_bytes_within_root_with(
+            &self.canonical_root,
+            &self.root.join(rel),
+            &std::cell::OnceCell::new(),
+            MAX_FILE_BYTES,
+        )?;
+        String::from_utf8(bytes)
+            .map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidData, e.to_string()))
     }
 
     /// Open the repo's git index once so callers can check many paths with
@@ -623,7 +615,12 @@ mod tests {
         let (tx, rx) = std::sync::mpsc::channel();
         let r = root.clone();
         std::thread::spawn(move || {
-            let _ = tx.send(read_bytes_within_root(&r, &r.join("pipe.py")));
+            let _ = tx.send(read_bytes_within_root_with(
+                &r,
+                &r.join("pipe.py"),
+                &std::cell::OnceCell::new(),
+                MAX_FILE_BYTES,
+            ));
         });
         let res = rx
             .recv_timeout(std::time::Duration::from_secs(5))
@@ -1275,6 +1272,18 @@ mod tests {
         let err = repo.read_tracked(Path::new("a.py")).unwrap_err();
         assert!(is_path_escape(&err), "{err}");
         assert!(err.to_string().contains("untracked"), "{err}");
+    }
+
+    /// A file that is not valid UTF-8 is an `InvalidData` error, not a path escape.
+    #[test]
+    fn read_tracked_rejects_non_utf8_as_invalid_data() {
+        let tmp = TempDir::new().unwrap();
+        commit_files(tmp.path(), &[("a.py", "x = 1\n")], &[]);
+        std::fs::write(tmp.path().join("a.py"), b"x = \xff\xfe\n").unwrap();
+        let repo = GitRepo::new(tmp.path()).unwrap();
+        let err = repo.read_tracked(Path::new("a.py")).unwrap_err();
+        assert_eq!(err.kind(), std::io::ErrorKind::InvalidData);
+        assert!(!is_path_escape(&err));
     }
 
     #[cfg(unix)]
