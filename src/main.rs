@@ -581,21 +581,7 @@ mod tests {
         let ext = outside.path().join("s.rs");
         std::fs::write(&ext, "pub fn alpha_widget() {}\n// EXTSECRET\n").unwrap();
 
-        let tmp = tempfile::TempDir::new().unwrap();
-        let git = git2::Repository::init(tmp.path()).unwrap();
-        std::fs::write(tmp.path().join("a.rs"), "pub fn alpha_widget() {}\n").unwrap();
-        let mut index = git.index().unwrap();
-        index.add_path(Path::new("a.rs")).unwrap();
-        index.write().unwrap();
-        let tree = git.find_tree(index.write_tree().unwrap()).unwrap();
-        let sig = git2::Signature::now("tester", "tester@example.com").unwrap();
-        git.commit(Some("HEAD"), &sig, &sig, "init", &tree, &[])
-            .unwrap();
-
-        let repo = GitRepo::new(tmp.path()).unwrap();
-        let dbdir = tempfile::TempDir::new().unwrap();
-        let db = IndexDb::open(&dbdir.path().join("i.db")).unwrap();
-        build_index(&repo, &db, false).unwrap();
+        let (tmp, repo, _dbdir, db) = indexed_repo(&["a.rs"]);
 
         // Swap after indexing: query time must not follow the new symlink.
         std::fs::remove_file(tmp.path().join("a.rs")).unwrap();
@@ -609,24 +595,13 @@ mod tests {
         }
     }
 
+    /// Commit `files`, each containing `pub fn alpha_widget() {}`, and index them.
     fn indexed_repo(files: &[&str]) -> (tempfile::TempDir, GitRepo, tempfile::TempDir, IndexDb) {
-        let tmp = tempfile::TempDir::new().unwrap();
-        let git = git2::Repository::init(tmp.path()).unwrap();
-        let mut index = git.index().unwrap();
-        for f in files {
-            std::fs::write(tmp.path().join(f), "pub fn alpha_widget() {}\n").unwrap();
-            index.add_path(Path::new(f)).unwrap();
-        }
-        index.write().unwrap();
-        let tree = git.find_tree(index.write_tree().unwrap()).unwrap();
-        let sig = git2::Signature::now("tester", "tester@example.com").unwrap();
-        git.commit(Some("HEAD"), &sig, &sig, "init", &tree, &[])
-            .unwrap();
-        let repo = GitRepo::new(tmp.path()).unwrap();
-        let dbdir = tempfile::TempDir::new().unwrap();
-        let db = IndexDb::open(&dbdir.path().join("i.db")).unwrap();
-        build_index(&repo, &db, false).unwrap();
-        (tmp, repo, dbdir, db)
+        let files: Vec<(&str, &str)> = files
+            .iter()
+            .map(|f| (*f, "pub fn alpha_widget() {}\n"))
+            .collect();
+        indexed_repo_with_links(&files, &[])
     }
 
     fn conn_of(dbdir: &tempfile::TempDir) -> rusqlite::Connection {
