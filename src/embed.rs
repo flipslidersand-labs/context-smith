@@ -2207,4 +2207,79 @@ mod tests {
         let n = populate_embeddings(dir.path(), &MockEmbedder, &db).unwrap();
         assert_eq!(n, 1);
     }
+
+    // ---- embed_index: the three outcomes `index` branches on (#633) ----
+
+    /// One tracked file `a.rs` plus an index.db row for it.
+    #[cfg(feature = "remote-embed")]
+    fn one_file_repo_and_db() -> (tempfile::TempDir, crate::index_builder::IndexDb) {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("a.rs"), "fn a() {}").unwrap();
+        track_all(dir.path());
+        let db = index_db_with_files(&[("a.rs", "sha-a")]);
+        (dir, db)
+    }
+
+    /// `EMBEDDING_SVC_URL` unset: nothing is attempted and `index` prints its
+    /// "skipping embeddings" note.
+    #[cfg(feature = "remote-embed")]
+    #[test]
+    fn embed_index_returns_none_when_url_unset() {
+        let _g = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        for k in EMBED_ENV {
+            std::env::remove_var(k);
+        }
+        let (dir, db) = one_file_repo_and_db();
+        let repo = crate::GitRepo::new(dir.path()).unwrap();
+        let got = embed_index(&repo, &db);
+        assert!(got.is_none(), "unset URL must be None, got {got:?}");
+        assert!(!has_embeddings(db.connection()).unwrap());
+    }
+
+    /// Plain http:// to a non-loopback host without `EMBEDDING_ALLOW_INSECURE`:
+    /// refused as `Some(Err)` (not `None`, not `Ok`), and nothing is stored.
+    #[cfg(feature = "remote-embed")]
+    #[test]
+    fn embed_index_returns_err_for_insecure_remote_url() {
+        let _g = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        for k in EMBED_ENV {
+            std::env::remove_var(k);
+        }
+        std::env::set_var("EMBEDDING_SVC_URL", "http://example.com");
+        let (dir, db) = one_file_repo_and_db();
+        let repo = crate::GitRepo::new(dir.path()).unwrap();
+        let got = embed_index(&repo, &db);
+        std::env::remove_var("EMBEDDING_SVC_URL");
+        let err = got
+            .expect("a configured URL must not be None")
+            .expect_err("insecure remote must be refused");
+        assert!(
+            format!("{err:#}").contains("EMBEDDING_ALLOW_INSECURE=1"),
+            "got: {err:#}"
+        );
+        assert!(!has_embeddings(db.connection()).unwrap());
+    }
+
+    /// A reachable loopback service: `Some(Ok(n))` with the number of files
+    /// embedded, and the vector is stored.
+    #[cfg(feature = "remote-embed")]
+    #[test]
+    fn embed_index_returns_ok_count_when_service_answers() {
+        let _g = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        for k in EMBED_ENV {
+            std::env::remove_var(k);
+        }
+        let (url, count) = body_server(r#"{"vectors": [[1.0, 0.5]]}"#);
+        std::env::set_var("EMBEDDING_SVC_URL", &url);
+        let (dir, db) = one_file_repo_and_db();
+        let repo = crate::GitRepo::new(dir.path()).unwrap();
+        let got = embed_index(&repo, &db);
+        std::env::remove_var("EMBEDDING_SVC_URL");
+        let n = got
+            .expect("a configured URL must not be None")
+            .expect("service answered");
+        assert_eq!(n, 1);
+        assert_eq!(count.load(std::sync::atomic::Ordering::SeqCst), 1);
+        assert!(has_embeddings(db.connection()).unwrap());
+    }
 }
