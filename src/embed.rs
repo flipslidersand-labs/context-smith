@@ -489,8 +489,12 @@ pub fn fuse_seeds_with_status(
             eprintln!("warn: no usable stored vector (stale or non-finite); using BM25 seeds only");
             return Ok((bm25.to_vec(), false));
         }
+        // Another process may rewrite the embeddings between two rankings, so the new
+        // one can be shorter than what was already judged.
         vector.extend(
-            ranked[judged..]
+            ranked
+                .get(judged..)
+                .unwrap_or_default()
                 .iter()
                 .copied()
                 .filter(|&(id, _)| usable(id)),
@@ -1183,6 +1187,40 @@ mod tests {
             "{ids:?}"
         );
         assert!(ids.iter().all(|&id| id == 7 || id >= 100), "{ids:?}");
+    }
+
+    /// #635: if the embeddings shrink between two rankings (another process rewrote them),
+    /// the second ranking is shorter than what was already judged; that must not panic.
+    #[test]
+    fn fuse_seeds_refetch_survives_a_shrinking_ranking() {
+        let conn = mem_db();
+        for id in 1..=40i64 {
+            conn.execute(
+                "INSERT INTO embeddings (file_id, vector) VALUES (?1, ?2)",
+                rusqlite::params![id, vec_to_blob(&[1.0, 0.0])],
+            )
+            .unwrap();
+        }
+        let bm25 = vec![(7i64, 1.0f32)];
+        let shrunk = std::cell::Cell::new(false);
+        // The first ranking holds 15 rows; while they are judged only 10 rows are left.
+        let (out, fused) = fuse_seeds_with_status(
+            &conn,
+            &FixedEmbedder(vec![1.0, 0.0]),
+            "t",
+            &bm25,
+            5,
+            &|_| {
+                if !shrunk.replace(true) {
+                    conn.execute("DELETE FROM embeddings WHERE file_id > 10", [])
+                        .unwrap();
+                }
+                false
+            },
+        )
+        .unwrap();
+        assert!(fused);
+        assert_eq!(out, rrf_fuse(&[&bm25, &[]], 60.0, 5));
     }
 
     /// #635: the re-fetch stops at `SEARCH_VECTORS_MAX`; every ranked id is judged at most
