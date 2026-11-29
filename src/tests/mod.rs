@@ -9,38 +9,12 @@ fn build_index_for(files: &[(&str, &str)]) -> (tempfile::TempDir, IndexDb) {
     let tmp = tempfile::tempdir().unwrap();
     let repo_dir = tmp.path().join("repo");
     std::fs::create_dir_all(&repo_dir).unwrap();
-    make_git_repo(&repo_dir, files);
+    crate::test_util::commit_files(&repo_dir, files, &[]);
 
     let repo = GitRepo::new(&repo_dir).unwrap();
     let db = IndexDb::open(&tmp.path().join("index.db")).unwrap();
     build_index(&repo, &db, false).unwrap();
     (tmp, db)
-}
-
-fn make_git_repo(dir: &std::path::Path, files: &[(&str, &str)]) -> PathBuf {
-    let repo = git2::Repository::init(dir).unwrap();
-    let sig = git2::Signature::now("test", "test@test.com").unwrap();
-
-    for (name, content) in files {
-        let path = dir.join(name);
-        if let Some(parent) = path.parent() {
-            std::fs::create_dir_all(parent).unwrap();
-        }
-        std::fs::write(&path, content).unwrap();
-    }
-
-    let mut index = repo.index().unwrap();
-    for (name, _) in files {
-        index.add_path(std::path::Path::new(name)).unwrap();
-    }
-    index.write().unwrap();
-
-    let oid = index.write_tree().unwrap();
-    let tree = repo.find_tree(oid).unwrap();
-    repo.commit(Some("HEAD"), &sig, &sig, "init", &tree, &[])
-        .unwrap();
-
-    dir.to_owned()
 }
 
 #[test]
