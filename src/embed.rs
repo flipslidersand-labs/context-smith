@@ -704,7 +704,7 @@ impl Embedder for RemoteEmbedder {
             });
 
             // Retry loop with exponential back-off on transient failures.
-            let mut last_err = anyhow::anyhow!("embedding request failed: no attempts made");
+            let mut last_err: anyhow::Error;
             let mut attempt = 0u32;
             let resp: EmbedResponse = loop {
                 let mut req = agent.post(&format!("{}/embed/batch", self.url));
@@ -737,19 +737,17 @@ impl Embedder for RemoteEmbedder {
                         }
                     },
                     Err(e) => {
-                        // Non-retryable client errors (4xx except 408/425/429): fail fast.
-                        if let ureq::Error::StatusCode(code) = &e {
-                            if *code < 500 && !matches!(*code, 408 | 425 | 429) {
-                                return Err(anyhow::anyhow!(
-                                    "embedding request failed: {}",
-                                    redact_url_userinfo(&e.to_string())
-                                ));
-                            }
-                        }
-                        last_err = anyhow::anyhow!(
+                        let err = anyhow::anyhow!(
                             "embedding request failed: {}",
                             redact_url_userinfo(&e.to_string())
                         );
+                        // Non-retryable client errors (4xx except 408/425/429): fail fast.
+                        if let ureq::Error::StatusCode(code) = &e {
+                            if *code < 500 && !matches!(*code, 408 | 425 | 429) {
+                                return Err(err);
+                            }
+                        }
+                        last_err = err;
                     }
                 }
                 attempt += 1;
@@ -1962,6 +1960,21 @@ mod tests {
     fn remote_embedder_retries_503_and_429() {
         assert_eq!(remote_requests_for_status(503), MAX_ATTEMPTS as usize);
         assert_eq!(remote_requests_for_status(429), MAX_ATTEMPTS as usize);
+    }
+
+    /// The message of the error returned for a status is the same whether the
+    /// request fails fast (401) or after the attempts are used up (503).
+    #[cfg(feature = "remote-embed")]
+    #[test]
+    fn remote_embedder_error_message_for_failed_status() {
+        for status in [401u16, 503] {
+            let (url, _count) = status_server(status);
+            let r = remote_for(url).embed(&["x".to_string()], EmbedMode::Index);
+            assert_eq!(
+                r.unwrap_err().to_string(),
+                format!("embedding request failed: http status: {status}")
+            );
+        }
     }
 
     /// Serve a 200 response with `body` for every request; returns (url, counter).
