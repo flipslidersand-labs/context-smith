@@ -443,7 +443,6 @@ mod fused_tests {
     use super::*;
     use crate::embed::{vec_to_blob, EmbedMode, Embedder};
     use crate::index_builder::build_index;
-    use std::path::Path;
 
     struct Fixed(Vec<f32>);
     impl Embedder for Fixed {
@@ -456,17 +455,7 @@ mod fused_tests {
         let tmp = tempfile::tempdir().unwrap();
         let dir = tmp.path().join("repo");
         std::fs::create_dir_all(&dir).unwrap();
-        let git = git2::Repository::init(&dir).unwrap();
-        let sig = git2::Signature::now("t", "t@t.com").unwrap();
-        let mut index = git.index().unwrap();
-        for (name, content) in files {
-            std::fs::write(dir.join(name), content).unwrap();
-            index.add_path(Path::new(name)).unwrap();
-        }
-        index.write().unwrap();
-        let tree = git.find_tree(index.write_tree().unwrap()).unwrap();
-        git.commit(Some("HEAD"), &sig, &sig, "init", &tree, &[])
-            .unwrap();
+        crate::test_util::commit_files(&dir, files, &[]);
         let repo = GitRepo::new(&dir).unwrap();
         let db = IndexDb::open(&tmp.path().join("index.db")).unwrap();
         build_index(&repo, &db, false).unwrap();
