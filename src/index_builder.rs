@@ -186,12 +186,6 @@ const FTS_BODY_MAX_BYTES: usize = 512 * 1024;
 /// Provisional (about 25x the largest file seen in real repos).
 const MAX_SYMBOLS_PER_FILE: usize = 10_000;
 
-/// Keep at most `max` items of `v` (the first ones).
-fn cap_symbols<T>(mut v: Vec<T>, max: usize) -> Vec<T> {
-    v.truncate(max);
-    v
-}
-
 /// Cut `content` to at most `FTS_BODY_MAX_BYTES`, backing up to a UTF-8 char boundary.
 pub(crate) fn truncate_fts_body(content: &str) -> &str {
     if content.len() <= FTS_BODY_MAX_BYTES {
@@ -314,11 +308,7 @@ impl IndexDb {
     /// The repository root recorded when the index was built (`meta.repo_root`),
     /// or `None` if absent (older or hand-made index).
     pub fn recorded_repo_root(&self) -> Option<String> {
-        self.conn
-            .query_row("SELECT value FROM meta WHERE key='repo_root'", [], |r| {
-                r.get(0)
-            })
-            .ok()
+        IndexDb::get_meta_on(&self.conn, "repo_root").ok().flatten()
     }
 
     pub(crate) fn connection(&self) -> &Connection {
@@ -588,7 +578,7 @@ impl IndexDb {
                 abs_path,
                 raw_syms.len()
             );
-            raw_syms = cap_symbols(raw_syms, MAX_SYMBOLS_PER_FILE);
+            raw_syms.truncate(MAX_SYMBOLS_PER_FILE);
         }
         let symbols_total = raw_syms.len();
         // (id, name) of non-import symbols, in insertion order, for fts_symbols.
@@ -1499,6 +1489,18 @@ mod tests {
     }
 
     #[test]
+    fn recorded_repo_root_is_none_on_error_or_missing_row() {
+        // No schema yet: the `meta` table is missing, so the query errors.
+        let bare = IndexDb::open_in_memory().unwrap();
+        assert_eq!(bare.recorded_repo_root(), None);
+        // Schema present but no `repo_root` row.
+        let db = mem_db();
+        assert_eq!(db.recorded_repo_root(), None);
+        db.upsert_meta("repo_root", "/some/root").unwrap();
+        assert_eq!(db.recorded_repo_root().as_deref(), Some("/some/root"));
+    }
+
+    #[test]
     fn build_index_survives_deeply_nested_file() {
         let deep = format!(
             "def top():\n    pass\nx = {}1{}\n",
@@ -2351,14 +2353,6 @@ mod tests {
             count(&db, "SELECT COUNT(*) FROM files WHERE path='ok.rs'"),
             1
         );
-    }
-
-    #[test]
-    fn cap_symbols_truncates_to_max() {
-        let v = vec![1, 2, 3, 4, 5];
-        assert_eq!(cap_symbols(v.clone(), 2), vec![1, 2]);
-        assert_eq!(cap_symbols(v.clone(), 5), v);
-        assert_eq!(cap_symbols(v.clone(), 9), v);
     }
 
     /// Documented per-file symbol limit (#567), written out so that changing
