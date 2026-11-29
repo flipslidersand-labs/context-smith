@@ -100,6 +100,22 @@ pub fn rrf_fuse(rankings: &[&[(i64, f32)]], k: f64, top_n: usize) -> Vec<(i64, f
     fused.into_iter().map(|(id, s)| (id, s as f32)).collect()
 }
 
+/// True if a file's text is empty or whitespace only. Such a file is neither embedded nor
+/// used as a seed (#564, #635); `select` classifies seeds with the same test.
+pub(crate) fn is_blank_text(content: &str) -> bool {
+    content.trim().is_empty()
+}
+
+/// Remove the stored vectors of `ids` (files that no longer have anything to embed).
+fn delete_vectors_for(conn: &Connection, ids: &[i64]) -> Result<()> {
+    let tx = rusqlite::Transaction::new_unchecked(conn, rusqlite::TransactionBehavior::Deferred)?;
+    for id in ids {
+        conn.execute("DELETE FROM embeddings WHERE file_id = ?1", [id])?;
+    }
+    tx.commit()?;
+    Ok(())
+}
+
 /// True if the `embeddings` table has at least one stored vector.
 pub fn has_embeddings(conn: &Connection) -> Result<bool> {
     let n: i64 = conn.query_row("SELECT COUNT(*) FROM embeddings", [], |r| r.get(0))?;
@@ -189,6 +205,8 @@ fn populate_embeddings_inner(
 
     let mut written = 0usize;
     let mut run_dim: Option<usize> = None;
+    // A file that could not be read is not the same as one with nothing to embed.
+    let mut any_unreadable = false;
 
     // Stream through stale files in chunks so we never allocate more than
     // EMBED_BATCH file contents at once.
@@ -197,6 +215,7 @@ fn populate_embeddings_inner(
         let mut ids: Vec<i64> = Vec::with_capacity(chunk.len());
         let mut shas: Vec<String> = Vec::with_capacity(chunk.len());
         let mut texts: Vec<String> = Vec::with_capacity(chunk.len());
+        let mut blank_ids: Vec<i64> = Vec::new();
 
         for (id, rel, sha) in chunk {
             let abs_path = repo_root.join(rel);
@@ -204,13 +223,25 @@ fn populate_embeddings_inner(
                 Ok(s) => s,
                 Err(e) => {
                     crate::path_kind::warn(&format!("warn: skip {:?}: {e}", abs_path));
+                    any_unreadable = true;
                     continue;
                 }
             };
+            // Nothing to embed (and a service may refuse empty text): skip it (#635).
+            if is_blank_text(&content) {
+                blank_ids.push(*id);
+                continue;
+            }
             let truncated: String = content.chars().take(EMBED_CHAR_LIMIT).collect();
             ids.push(*id);
             shas.push(sha.clone());
             texts.push(truncated);
+        }
+
+        // A vector of an earlier, non-blank version is of no use now. While the whole
+        // set is still to be replaced (`replace_all`) the first new batch removes it.
+        if !replace_all && !blank_ids.is_empty() {
+            delete_vectors_for(conn, &blank_ids)?;
         }
 
         if ids.is_empty() {
@@ -271,6 +302,16 @@ fn populate_embeddings_inner(
         tx.commit()?;
         replace_all = false;
         written += ids.len();
+    }
+
+    // Still `replace_all` here: every file was blank (or unreadable), so no batch ever
+    // replaced the old vectors. With only blank files nothing is left to embed, so they go
+    // like in the empty-list case above; after a read failure they are kept (#635).
+    if replace_all && !any_unreadable {
+        let tx =
+            rusqlite::Transaction::new_unchecked(conn, rusqlite::TransactionBehavior::Deferred)?;
+        replace_all_vectors_for(conn, &model)?;
+        tx.commit()?;
     }
 
     Ok(written)
@@ -430,15 +471,41 @@ pub fn fuse_seeds_with_status(
     // Fetch top_n * 3 vector candidates before RRF so that BM25-high-ranked
     // files that sit just outside `top_n` in the vector list still participate
     // in fusion. The final result is still truncated to `top_n` by rrf_fuse.
-    let vec_candidates = top_n.saturating_mul(3);
-    let mut vector = search_vectors(conn, &query_vec, vec_candidates)?;
-    // Every stored vector was left out (from an older version of its file, or
-    // non-finite): no vector ranking took part, so this is BM25 only (#644).
-    if vector.is_empty() && vec_candidates > 0 {
-        eprintln!("warn: no usable stored vector (stale or non-finite); using BM25 seeds only");
-        return Ok((bm25.to_vec(), false));
+    //
+    // Blank or unreadable files are dropped by `usable` after the cut. When that
+    // leaves fewer than `top_n` vector seeds, rank again with twice the candidates
+    // (like `readable_bm25`), until enough remain, the ranking has no more rows, or
+    // `SEARCH_VECTORS_MAX` is reached (#635). The ranking is a prefix of the same
+    // order every time, so only the new tail is judged.
+    let mut fetch = top_n.saturating_mul(3);
+    let mut vector: Vec<(i64, f32)> = Vec::new();
+    let mut judged = 0usize;
+    loop {
+        let ranked = search_vectors(conn, &query_vec, fetch)?;
+        // Every stored vector was left out (from an older version of its file, or
+        // non-finite): no vector ranking took part, so this is BM25 only (#644).
+        // This is decided on the first, unfiltered ranking, as before.
+        if ranked.is_empty() && fetch > 0 {
+            eprintln!("warn: no usable stored vector (stale or non-finite); using BM25 seeds only");
+            return Ok((bm25.to_vec(), false));
+        }
+        // Another process may rewrite the embeddings between two rankings, so the new
+        // one can be shorter than what was already judged.
+        vector.extend(
+            ranked
+                .get(judged..)
+                .unwrap_or_default()
+                .iter()
+                .copied()
+                .filter(|&(id, _)| usable(id)),
+        );
+        let exhausted = ranked.len() < fetch.min(SEARCH_VECTORS_MAX);
+        judged = ranked.len();
+        if vector.len() >= top_n || exhausted || fetch >= SEARCH_VECTORS_MAX {
+            break;
+        }
+        fetch = fetch.saturating_mul(2).clamp(1, SEARCH_VECTORS_MAX);
     }
-    vector.retain(|&(id, _)| usable(id));
     Ok((rrf_fuse(&[bm25, &vector], 60.0, top_n), true))
 }
 
@@ -1083,6 +1150,123 @@ mod tests {
         assert!(ids.contains(&2) && ids.contains(&7), "{ids:?}");
     }
 
+    /// #635: blank/unreadable files whose vectors fill the top `top_n * 3` must not use up
+    /// the seed slots; the ranking is fetched again, deeper, until enough usable seeds remain.
+    #[test]
+    fn fuse_seeds_refetches_when_unusable_vectors_fill_the_top() {
+        let conn = mem_db();
+        for id in 1..=40i64 {
+            conn.execute(
+                "INSERT INTO embeddings (file_id, vector) VALUES (?1, ?2)",
+                rusqlite::params![id, vec_to_blob(&[1.0, 0.0])],
+            )
+            .unwrap();
+        }
+        for id in 100..103i64 {
+            conn.execute(
+                "INSERT INTO embeddings (file_id, vector) VALUES (?1, ?2)",
+                rusqlite::params![id, vec_to_blob(&[0.5, 0.5])],
+            )
+            .unwrap();
+        }
+        let bm25 = vec![(7i64, 1.0f32)];
+        // top_n = 5 asks for 15 candidates, all of them among the 40 unusable ones.
+        let (out, fused) = fuse_seeds_with_status(
+            &conn,
+            &FixedEmbedder(vec![1.0, 0.0]),
+            "t",
+            &bm25,
+            5,
+            &|id| id >= 100,
+        )
+        .unwrap();
+        assert!(fused);
+        let ids: Vec<i64> = out.iter().map(|&(id, _)| id).collect();
+        assert!(
+            ids.contains(&100) && ids.contains(&101) && ids.contains(&102),
+            "{ids:?}"
+        );
+        assert!(ids.iter().all(|&id| id == 7 || id >= 100), "{ids:?}");
+    }
+
+    /// #635: if the embeddings shrink between two rankings (another process rewrote them),
+    /// the second ranking is shorter than what was already judged; that must not panic.
+    #[test]
+    fn fuse_seeds_refetch_survives_a_shrinking_ranking() {
+        let conn = mem_db();
+        for id in 1..=40i64 {
+            conn.execute(
+                "INSERT INTO embeddings (file_id, vector) VALUES (?1, ?2)",
+                rusqlite::params![id, vec_to_blob(&[1.0, 0.0])],
+            )
+            .unwrap();
+        }
+        let bm25 = vec![(7i64, 1.0f32)];
+        let shrunk = std::cell::Cell::new(false);
+        // The first ranking holds 15 rows; while they are judged only 10 rows are left.
+        let (out, fused) = fuse_seeds_with_status(
+            &conn,
+            &FixedEmbedder(vec![1.0, 0.0]),
+            "t",
+            &bm25,
+            5,
+            &|_| {
+                if !shrunk.replace(true) {
+                    conn.execute("DELETE FROM embeddings WHERE file_id > 10", [])
+                        .unwrap();
+                }
+                false
+            },
+        )
+        .unwrap();
+        assert!(fused);
+        assert_eq!(out, rrf_fuse(&[&bm25, &[]], 60.0, 5));
+    }
+
+    /// #635: the re-fetch stops at `SEARCH_VECTORS_MAX`; every ranked id is judged at most
+    /// once, and a usable file below the cap is not reached.
+    #[test]
+    fn fuse_seeds_refetch_stops_at_search_vectors_max() {
+        let conn = mem_db();
+        let total = SEARCH_VECTORS_MAX as i64 + 10;
+        let tx = conn.unchecked_transaction().unwrap();
+        for id in 1..=total {
+            tx.execute(
+                "INSERT INTO embeddings (file_id, vector) VALUES (?1, ?2)",
+                rusqlite::params![id, vec_to_blob(&[1.0, 0.0])],
+            )
+            .unwrap();
+        }
+        // The only usable file ranks last.
+        tx.execute(
+            "INSERT INTO embeddings (file_id, vector) VALUES (?1, ?2)",
+            rusqlite::params![total + 1, vec_to_blob(&[0.0, 1.0])],
+        )
+        .unwrap();
+        tx.commit().unwrap();
+        let calls = std::cell::Cell::new(0usize);
+        let bm25 = vec![(7i64, 1.0f32)];
+        let (out, fused) = fuse_seeds_with_status(
+            &conn,
+            &FixedEmbedder(vec![1.0, 0.0]),
+            "t",
+            &bm25,
+            5,
+            &|id| {
+                calls.set(calls.get() + 1);
+                id > total
+            },
+        )
+        .unwrap();
+        assert!(fused);
+        assert_eq!(out, rrf_fuse(&[&bm25, &[]], 60.0, 5));
+        assert_eq!(
+            calls.get(),
+            SEARCH_VECTORS_MAX,
+            "judged more than the cap, or twice"
+        );
+    }
+
     #[test]
     fn has_non_finite_detects_nan_and_inf() {
         assert!(has_non_finite(&[1.0, f32::NAN]));
@@ -1438,6 +1622,93 @@ mod tests {
         assert!(rows.iter().all(|r| r.1.len() == 32), "{rows:?}");
         assert_eq!(get_meta(c, EMBED_MODEL_KEY).unwrap().as_deref(), Some("m2"));
         assert_eq!(get_meta(c, EMBED_DIM_KEY).unwrap().as_deref(), Some("8"));
+    }
+
+    /// Write `files` to a new git repo and an index db listing them (blob_sha `sha-<path>`).
+    fn repo_and_db(files: &[(&str, &str)]) -> (tempfile::TempDir, crate::index_builder::IndexDb) {
+        let dir = tempfile::tempdir().unwrap();
+        for (path, text) in files {
+            std::fs::write(dir.path().join(path), text).unwrap();
+        }
+        track_all(dir.path());
+        let rows: Vec<(String, String)> = files
+            .iter()
+            .map(|(p, _)| (p.to_string(), format!("sha-{p}")))
+            .collect();
+        let rows: Vec<(&str, &str)> = rows.iter().map(|(p, s)| (p.as_str(), s.as_str())).collect();
+        (dir, index_db_with_files(&rows))
+    }
+
+    fn file_id(c: &Connection, path: &str) -> i64 {
+        c.query_row("SELECT id FROM files WHERE path = ?1", [path], |r| r.get(0))
+            .unwrap()
+    }
+
+    /// #635: a whitespace-only (or empty) file is not sent to the embedder, and a vector it
+    /// had from an earlier version is removed.
+    #[test]
+    fn populate_embeddings_skips_blank_files_and_drops_their_old_vectors() {
+        let (dir, db) = repo_and_db(&[("a.rs", "fn a() {}"), ("blank.py", "x"), ("empty.py", "x")]);
+        let c = db.connection();
+        populate_embeddings(dir.path(), &RecordingEmbedder(Default::default()), &db).unwrap();
+        assert_eq!(stored_vectors(c).len(), 3);
+        // Both Python files become blank and a.rs changes (new blob_sha each).
+        std::fs::write(dir.path().join("a.rs"), "fn a2() {}").unwrap();
+        std::fs::write(dir.path().join("blank.py"), " \n\t\n").unwrap();
+        std::fs::write(dir.path().join("empty.py"), "").unwrap();
+        track_all(dir.path());
+        c.execute("UPDATE files SET blob_sha = 'new-' || path", [])
+            .unwrap();
+        let rec = RecordingEmbedder(Default::default());
+        assert_eq!(populate_embeddings(dir.path(), &rec, &db).unwrap(), 1);
+        assert_eq!(*rec.0.lock().unwrap(), vec!["fn a2() {}".to_string()]);
+        let kept: Vec<i64> = stored_vectors(c).iter().map(|r| r.0).collect();
+        assert_eq!(kept, vec![file_id(c, "a.rs")]);
+    }
+
+    /// #635 (ii): on a model change where no file is left to embed (all blank), nothing can
+    /// replace the old vectors, so they go and the model id is recorded (the same as when the
+    /// file list is empty). Otherwise they would be kept, labelled with the old model, forever.
+    #[test]
+    fn populate_embeddings_all_blank_after_model_change_drops_old_vectors() {
+        let (dir, db) = two_file_db();
+        let c = db.connection();
+        populate_embeddings(dir.path(), &IdEmbedder("m1", 4), &db).unwrap();
+        assert_eq!(stored_vectors(c).len(), 2);
+        std::fs::write(dir.path().join("a.rs"), "\n").unwrap();
+        std::fs::write(dir.path().join("b.rs"), "  ").unwrap();
+        track_all(dir.path());
+
+        let rec = RecordingEmbedder(Default::default());
+        assert_eq!(populate_embeddings(dir.path(), &rec, &db).unwrap(), 0);
+        assert!(rec.0.lock().unwrap().is_empty());
+        // RecordingEmbedder has the default model id, which differs from "m1".
+        assert!(stored_vectors(c).is_empty());
+        assert_eq!(
+            get_meta(c, EMBED_MODEL_KEY).unwrap().as_deref(),
+            Some(rec.model_id().as_str())
+        );
+    }
+
+    /// #635 (ii): a file that could not be read (here: not tracked) is not "blank"; when it is
+    /// all there is, the old vectors are kept as before.
+    #[test]
+    fn populate_embeddings_keeps_old_vectors_when_the_only_files_are_unreadable() {
+        let (dir, db) = two_file_db();
+        let c = db.connection();
+        populate_embeddings(dir.path(), &IdEmbedder("m1", 4), &db).unwrap();
+        let before = stored_vectors(c);
+        // Both files leave git's index: reading them fails.
+        let repo = git2::Repository::open(dir.path()).unwrap();
+        let mut idx = repo.index().unwrap();
+        idx.clear().unwrap();
+        idx.write().unwrap();
+        assert_eq!(
+            populate_embeddings(dir.path(), &IdEmbedder("m2", 4), &db).unwrap(),
+            0
+        );
+        assert_eq!(stored_vectors(c), before);
+        assert_eq!(get_meta(c, EMBED_MODEL_KEY).unwrap().as_deref(), Some("m1"));
     }
 
     /// #644: same hazard when only the dimension changes (found after one batch).
@@ -2206,5 +2477,80 @@ mod tests {
         // A retry only needs to embed the remaining file.
         let n = populate_embeddings(dir.path(), &MockEmbedder, &db).unwrap();
         assert_eq!(n, 1);
+    }
+
+    // ---- embed_index: the three outcomes `index` branches on (#633) ----
+
+    /// One tracked file `a.rs` plus an index.db row for it.
+    #[cfg(feature = "remote-embed")]
+    fn one_file_repo_and_db() -> (tempfile::TempDir, crate::index_builder::IndexDb) {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("a.rs"), "fn a() {}").unwrap();
+        track_all(dir.path());
+        let db = index_db_with_files(&[("a.rs", "sha-a")]);
+        (dir, db)
+    }
+
+    /// `EMBEDDING_SVC_URL` unset: nothing is attempted and `index` prints its
+    /// "skipping embeddings" note.
+    #[cfg(feature = "remote-embed")]
+    #[test]
+    fn embed_index_returns_none_when_url_unset() {
+        let _g = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        for k in EMBED_ENV {
+            std::env::remove_var(k);
+        }
+        let (dir, db) = one_file_repo_and_db();
+        let repo = crate::GitRepo::new(dir.path()).unwrap();
+        let got = embed_index(&repo, &db);
+        assert!(got.is_none(), "unset URL must be None, got {got:?}");
+        assert!(!has_embeddings(db.connection()).unwrap());
+    }
+
+    /// Plain http:// to a non-loopback host without `EMBEDDING_ALLOW_INSECURE`:
+    /// refused as `Some(Err)` (not `None`, not `Ok`), and nothing is stored.
+    #[cfg(feature = "remote-embed")]
+    #[test]
+    fn embed_index_returns_err_for_insecure_remote_url() {
+        let _g = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        for k in EMBED_ENV {
+            std::env::remove_var(k);
+        }
+        std::env::set_var("EMBEDDING_SVC_URL", "http://example.com");
+        let (dir, db) = one_file_repo_and_db();
+        let repo = crate::GitRepo::new(dir.path()).unwrap();
+        let got = embed_index(&repo, &db);
+        std::env::remove_var("EMBEDDING_SVC_URL");
+        let err = got
+            .expect("a configured URL must not be None")
+            .expect_err("insecure remote must be refused");
+        assert!(
+            format!("{err:#}").contains("EMBEDDING_ALLOW_INSECURE=1"),
+            "got: {err:#}"
+        );
+        assert!(!has_embeddings(db.connection()).unwrap());
+    }
+
+    /// A reachable loopback service: `Some(Ok(n))` with the number of files
+    /// embedded, and the vector is stored.
+    #[cfg(feature = "remote-embed")]
+    #[test]
+    fn embed_index_returns_ok_count_when_service_answers() {
+        let _g = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        for k in EMBED_ENV {
+            std::env::remove_var(k);
+        }
+        let (url, count) = body_server(r#"{"vectors": [[1.0, 0.5]]}"#);
+        std::env::set_var("EMBEDDING_SVC_URL", &url);
+        let (dir, db) = one_file_repo_and_db();
+        let repo = crate::GitRepo::new(dir.path()).unwrap();
+        let got = embed_index(&repo, &db);
+        std::env::remove_var("EMBEDDING_SVC_URL");
+        let n = got
+            .expect("a configured URL must not be None")
+            .expect("service answered");
+        assert_eq!(n, 1);
+        assert_eq!(count.load(std::sync::atomic::Ordering::SeqCst), 1);
+        assert!(has_embeddings(db.connection()).unwrap());
     }
 }

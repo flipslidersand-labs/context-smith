@@ -1322,6 +1322,14 @@ mod tests {
         assert!(shrink_selection(&sel, 0).is_empty());
     }
 
+    /// Empty-content files total 0 tokens, so without the `eff == 0` guard the
+    /// "already fits" branch would return them instead of an empty selection.
+    #[test]
+    fn shrink_selection_zero_eff_drops_empty_content_files() {
+        let sel = vec![cand("src/a.rs", 1.0, "")];
+        assert!(shrink_selection(&sel, 0).is_empty());
+    }
+
     #[test]
     fn shrink_selection_within_eff_returns_selection_unchanged() {
         let sel = vec![
