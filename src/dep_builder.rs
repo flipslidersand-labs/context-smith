@@ -815,9 +815,6 @@ fn resolve_go_package(
     }
 
     let import_segs: Vec<&str> = pkg.split('/').filter(|s| !s.is_empty()).collect();
-    if import_segs.is_empty() {
-        return vec![];
-    }
 
     // Try matching the full import path first, then progressively shorter suffixes.
     // This prefers more-specific (longer) matches over shorter ones, and avoids the
@@ -829,7 +826,8 @@ fn resolve_go_package(
 
         if let Some(ids) = go_dir_index.get(&candidate_dir) {
             // Found a matching directory entry in the index — O(1) lookup.
-            // Return all file IDs in that directory, excluding generated/test files.
+            // Return all file IDs in that directory (generated/test files were already
+            // left out of the index by `build_go_dir_index`).
             return ids.clone();
         }
     }
