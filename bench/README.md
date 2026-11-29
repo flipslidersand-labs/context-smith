@@ -40,6 +40,14 @@ REPO=/tmp/bench/fd CANDS=bench/cands-fd.json TASKMODE=title python3 bench/bench.
 
 Options: `CSBIN` (binary path), `CANDS` (candidate file), `METRIC=lenient`, optional argument `N` = use only the first N candidates. To use your own candidates: `python3 bench/fetch_cands.py OWNER NAME OUT.json [rust|python|typescript]` (the language decides which changed files count as source), then `CANDS=OUT.json`. The candidate file is looked up as `cands-<repo directory name>.json`, so for the other languages below use the repo name as the clone directory.
 
+## Unit tests
+
+The pure helpers (`metrics.py`, `fetch_cands.py`, the summary code in `bench.py`) have unit tests that need no clone, no binary and no third-party package. CI runs them as the `bench-unittest` job; to run the same command locally from the repo root:
+
+```bash
+python3 -I -m unittest discover -s bench -p 'test_*.py'
+```
+
 ## Expected (README table, `strict`, title only; recall averaged over tasks)
 
 Values: measured 2026-11-03 on master `038eadc` (after #164), with the plain `bfs` expansion that was the default then. The current default is `bfs-capped` (#293); the Status table below has its numbers, and the Expected and Other languages tables are not re-measured. Earlier measurements are kept after the table as history.
