@@ -4,7 +4,7 @@
 
 ### 実装内容
 
-- `src/lib.rs` の `GitRepo` — `git2::Repository` でファイル一覧を取得
+- `src/git.rs` の `GitRepo` — `git2::Repository` でファイル一覧を取得(パスの安全確認もここ)
 - HEAD ツリーを walk して対応言語(Rust / Python / Go / TypeScript / JavaScript / Ruby)のパスと blob SHA を収集
 - `git2::Diff` で直近 N コミットの差分を取得
 
@@ -22,7 +22,7 @@ contextsmith index --repo ./project
 
 ### 実装内容
 
-- `src/lib.rs` の `SymbolExtractor` — `tree-sitter` で各ファイルを解析
+- `src/extract.rs` の `SymbolExtractor` — `tree-sitter` で各ファイルを解析
 - Rust: `fn`, `struct`, `impl`, `use` を抽出
 - Python: `def`, `class`, `import` を抽出
 - Go・TypeScript・JavaScript・Ruby も同様に抽出(対応表は README の Supported languages)
