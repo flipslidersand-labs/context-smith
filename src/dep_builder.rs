@@ -49,9 +49,14 @@ pub(crate) fn build_deps_in_tx(
     // Files of unknown language (`data.json`, images, ...) are never import targets: they are
     // dropped from candidates at select time, so an edge to one only wastes a `bfs_capped`
     // K slot and inflates degrees (#530).
+    // `Cargo.toml` is the one exception: only its presence is looked up (to find a Rust package
+    // root, #448); Rust resolution only ever asks for `.rs` paths, so it never becomes an edge.
     let path_to_id: HashMap<PathBuf, i64> = file_paths
         .iter()
-        .filter(|(_, p)| Language::from_path(p) != Language::Unknown)
+        .filter(|(_, p)| {
+            Language::from_path(p) != Language::Unknown
+                || p.file_name().is_some_and(|n| n == "Cargo.toml")
+        })
         .map(|(id, p)| (p.clone(), *id))
         .collect();
 
@@ -419,7 +424,19 @@ fn resolve_rust_mod_decl(
 ) -> Vec<i64> {
     let dir = from_path.parent().unwrap_or(Path::new(""));
     let stem = from_path.file_stem().and_then(|s| s.to_str()).unwrap_or("");
-    let has_src = |p: &Path| p.components().any(|c| c.as_os_str() == "src");
+    // The package is the nearest ancestor holding a `Cargo.toml` (kept in `path_to_id` for this,
+    // see `build_deps_in_tx`); `src` only counts below it, so a package that itself sits under a
+    // directory named `src` still has its own build.rs / tests/ / src/bin roots (#448).
+    // Without any `Cargo.toml` the whole path is inspected, as before.
+    let pkg = from_path
+        .ancestors()
+        .skip(1)
+        .find(|d| path_to_id.contains_key(&d.join("Cargo.toml")))
+        .unwrap_or(Path::new(""));
+    let has_src = |p: &Path| {
+        p.strip_prefix(pkg)
+            .is_ok_and(|rel| rel.components().any(|c| c.as_os_str() == "src"))
+    };
     let dir_name = dir.file_name().and_then(|s| s.to_str()).unwrap_or("");
     let parent = dir.parent().unwrap_or(Path::new(""));
     let parent_name = parent.file_name().and_then(|s| s.to_str()).unwrap_or("");
@@ -433,7 +450,7 @@ fn resolve_rust_mod_decl(
     // build.rs と tests/・examples/・benches/ はパッケージ直下のみ(祖先に `src` があれば通常モジュール)、
     // src/bin は祖先にさらに `src` が無い場合のみ。
     // 対象外: `#[path]` 属性、bin から lib への `use <crate>::…` のエッジ、
-    // `[lib] path` 等の非標準レイアウト(Cargo.toml を読まないため判別不可。リポジトリ直下の lib.rs / main.rs は通常モジュール)。
+    // `[lib] path` 等の非標準レイアウト(Cargo.toml の中身は読まず、置き場所だけ見るため判別不可。リポジトリ直下の lib.rs / main.rs は通常モジュール)。
     // lib.rs / main.rs は `src/` 直下か `src/bin/<name>/`・`tests|examples|benches/<name>/` 直下のときだけルート
     // (それ以外の `a/lib.rs` は通常モジュール)。mod.rs は常に同ディレクトリ。
     let is_crate_file_root = match stem {
@@ -1353,6 +1370,38 @@ mod tests {
         let r = |imp: &str| resolve_import(imp, Path::new("src/lib.rs"), &map, &go, &[]);
         assert_eq!(r("mod r#type"), vec![2]);
         assert_eq!(r("mod r#fn"), vec![3]);
+    }
+
+    #[test]
+    fn resolve_rust_mod_decl_package_under_src_dir_uses_nearest_cargo_toml() {
+        // A package that lives below a directory named `src` (`src/tools/foo/`): its own
+        // build.rs / tests/ / src/bin are still Cargo target roots (#448).
+        let map = ids(&[
+            ("src/tools/foo/Cargo.toml", 1),
+            ("src/tools/foo/build.rs", 2),
+            ("src/tools/foo/gen.rs", 3),
+            ("src/tools/foo/tests/it.rs", 4),
+            ("src/tools/foo/tests/common.rs", 5),
+            ("src/tools/foo/src/bin/x.rs", 6),
+            ("src/tools/foo/src/bin/util.rs", 7),
+        ]);
+        let go = HashMap::new();
+        let r = |from: &str, imp: &str| resolve_import(imp, Path::new(from), &map, &go, &[]);
+        assert_eq!(r("src/tools/foo/build.rs", "mod gen"), vec![3]);
+        assert_eq!(r("src/tools/foo/tests/it.rs", "mod common"), vec![5]);
+        assert_eq!(r("src/tools/foo/src/bin/x.rs", "mod util"), vec![7]);
+    }
+
+    #[test]
+    fn resolve_rust_mod_decl_without_cargo_toml_keeps_path_heuristic() {
+        // No Cargo.toml known: a `src` anywhere above makes these ordinary modules, as before.
+        let map = ids(&[
+            ("src/tools/foo/build.rs", 2),
+            ("src/tools/foo/build/gen.rs", 3),
+        ]);
+        let go = HashMap::new();
+        let r = |from: &str, imp: &str| resolve_import(imp, Path::new(from), &map, &go, &[]);
+        assert_eq!(r("src/tools/foo/build.rs", "mod gen"), vec![3]);
     }
 
     #[test]
