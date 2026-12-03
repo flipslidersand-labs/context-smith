@@ -8,7 +8,7 @@
 CREATE TABLE files (
     id       INTEGER PRIMARY KEY,
     path     TEXT NOT NULL UNIQUE,
-    lang     TEXT NOT NULL,          -- "rust" | "python" | "go" | "unknown"
+    lang     TEXT NOT NULL,          -- "rust" | "python" | "go" | "typescript" | "javascript" | "ruby" | "unknown"
     blob_sha TEXT NOT NULL,
     size     INTEGER NOT NULL
 );
@@ -55,54 +55,43 @@ CREATE VIRTUAL TABLE fts_cjk USING fts5(file_id UNINDEXED, content);
 
 ## Rust 構造体
 
-```rust
-pub struct FileInfo {
-    pub id:       i64,
-    pub path:     PathBuf,
-    pub lang:     Language,
-    pub blob_sha: String,
-}
+正本は `src/` のコード。公開 API は `src/lib.rs` が再エクスポートするものだけで、`Language` / `SymbolKind` / `Symbol` は crate 内部の型。
 
-pub struct Symbol {
+```rust
+// src/lib.rs（crate 内部）
+pub(crate) struct Symbol {
     pub file_id: i64,
     pub name:    String,
     pub kind:    SymbolKind,
 }
 
-#[derive(Clone, Copy)]
-pub enum SymbolKind { Function, Struct, Class, Impl, Import }
+// src/language.rs（crate 内部）
+pub(crate) enum SymbolKind { Function, Struct, Class, Impl, Import }
 
-pub enum Language { Rust, Python, Go, Unknown }
+pub(crate) enum Language { Rust, Python, Go, TypeScript, JavaScript, Ruby, Unknown }
 ```
 
 ## バンドル出力
 
 ```rust
-pub enum SelectionReason {
-    Bm25 { rank: usize, score: f32 },
-    DepExpansion { parent: PathBuf, depth: u8 },
+// src/budget.rs（公開。#[non_exhaustive]）
+pub struct Candidate {
+    pub path:            PathBuf,
+    pub score:           f32,
+    pub content:         String,  // 予算に収まらないときは先頭からの一部(`truncated` が true)
+    pub truncated:       bool,
+    pub original_tokens: usize,   // 切る前のトークン数（truncated のときだけ意味を持つ）
+    // file_id は crate 内部
 }
+// トークン数は estimate_tokens(content): ASCII は 4 文字 = 1、ASCII 以外は 1 文字 = 1
 
-pub struct BundleFile {
-    pub path:    PathBuf,
-    pub content: String,   // 抜粋または先頭 N 行（FTS5 snippet() は使っていない）
-    pub tokens:  usize,    // content.chars().count() / 4
-    pub reason:  SelectionReason,
-}
-
-pub struct ContextBundle {
-    pub task:         String,
-    pub budget:       usize,
-    pub used:         usize,
-    pub files:        Vec<BundleFile>,
-    pub diff_summary: String,
-}
-
+// src/bundle_writer.rs（citations.json の 1 行。直近の差分があるときは末尾に path が "(recent diff)" の行）
 pub struct Citation {
-    pub path:   PathBuf,
-    pub line:   u32,
-    pub symbol: String,
-    pub score:  f32,
+    pub path:      PathBuf,
+    pub score:     f32,
+    pub tokens:    usize,
+    pub reason:    String,
+    pub truncated: bool,
 }
 ```
 
