@@ -167,19 +167,19 @@ bare import(`react` など node_modules パッケージ)は依存グラフには
 
 | リポ(タスク数) | 4k | 8k | 16k |
 |---|---|---|---|
-| axum (54) | 0.46 / 0.17 (+0.29) | 0.56 / 0.49 (+0.07) | 0.69 / 0.56 (+0.13) |
+| axum (54) | 0.47 / 0.17 (+0.30) | 0.58 / 0.49 (+0.09) | 0.70 / 0.56 (+0.14) |
 | clap (60) | 0.26 / 0.16 (+0.10) | 0.35 / 0.27 (+0.08) | 0.53 / 0.38 (+0.15) |
-| bat (56) | 0.28 / 0.18 (+0.10) | 0.40 / 0.24 (+0.16) | 0.59 / 0.42 (+0.17) |
+| bat (56) | 0.28 / 0.18 (+0.10) | 0.40 / 0.24 (+0.16) | 0.63 / 0.42 (+0.21) |
 | ripgrep (26) | 0.15 / 0.08 (+0.07) | 0.22 / 0.19 (+0.03) | 0.49 / 0.27 (+0.22) |
-| fd (74) | 0.40 / 0.25 (+0.15) | 0.57 / 0.37 (+0.20) | 0.75 / 0.69 (+0.06) |
-| scrapy (59) | 0.29 / 0.19 (+0.10) | 0.42 / 0.29 (+0.13) | 0.48 / 0.47 (+0.01) |
-| poetry (60) | 0.23 / 0.19 (+0.04) | 0.26 / 0.31 (**-0.05**) | 0.30 / 0.40 (**-0.10**) |
-| hono (60) | 0.60 / 0.35 (+0.25) | 0.72 / 0.56 (+0.16) | 0.83 / 0.66 (+0.17) |
-| zod (60) | 0.20 / 0.04 (+0.16) | 0.28 / 0.07 (+0.21) | 0.39 / 0.18 (+0.21) |
+| fd (74) | 0.38 / 0.25 (+0.13) | 0.57 / 0.37 (+0.20) | 0.76 / 0.69 (+0.07) |
+| scrapy (59) | 0.29 / 0.19 (+0.10) | 0.45 / 0.29 (+0.16) | 0.54 / 0.47 (+0.07) |
+| poetry (60) | 0.23 / 0.19 (+0.04) | 0.25 / 0.31 (**-0.06**) | 0.29 / 0.40 (**-0.11**) |
+| hono (60) | 0.59 / 0.35 (+0.24) | 0.81 / 0.56 (+0.25) | 0.86 / 0.66 (+0.20) |
+| zod (60) | 0.21 / 0.04 (+0.17) | 0.31 / 0.07 (+0.24) | 0.38 / 0.18 (+0.20) |
 
-出典: [bench/README.md](./bench/README.md#targets-and-current-status-147)。2026-11-03 に master `038eadc`([#164](https://github.com/flipslidersand-labs/context-smith/pull/164) の後)で、release ビルドのバイナリ、リポごとに 1 回、strict 指標・題名のみのタスクで測定。再現: `REPO=<clone> TASKMODE=title python3 bench/bench.py`(準備とリポごとのオプションは [bench/](./bench/README.md))。1 タスクは 0.02〜0.04 に相当するので、0.03 以下の差は誤差の範囲。
+出典: [bench/README.md](./bench/README.md#targets-and-current-status-147)。2026-11-21 に master `53e4db1` で、`bfs-capped` 展開([#293](https://github.com/flipslidersand-labs/context-smith/issues/293) 以降の既定)、release ビルドのバイナリ、リポごとに 1 回、strict 指標・題名のみのタスクで測定。再現: `REPO=<clone> TASKMODE=title python3 bench/bench.py`(準備とリポごとのオプションは [bench/](./bench/README.md))。1 タスクは 0.02〜0.04 に相当するので、0.03 以下の差は誤差の範囲。
 
-**精度の目標は未達です([#135](https://github.com/flipslidersand-labs/context-smith/issues/135) は未解決)。** 下限(どのセルでも context-smith が単語一致 − 0.02 以上)は 27 セル中 25 で成立し、満たさないのは **poetry の 8k(-0.05)と 16k(-0.10)** の 2 つ。価値の目標(16k で単語一致を 0.05 以上上回る)は 9 リポ中 7 で成立し、外れるのは scrapy(+0.01)と poetry(-0.10)、どちらも Python。Rust の数字がそのまま通用するとは考えないこと。この測定では、poetry(0.26、0.30)と hono(0.72、0.83)で 8k から 16k に recall が下がる現象は起きていない。以前の値(master `aa4ef89`、[#164](https://github.com/flipslidersand-labs/context-smith/pull/164) より前)では起きており、[bench/](./bench/README.md) に残してある。正しいファイルが事前に分かっている場合に 16k に全文で入るものの上限(ceiling)は、axum 0.97、clap 0.87、bat 0.99、scrapy 0.97、poetry 0.99、hono 1.00、zod 0.68(bench による。ripgrep と fd は記載なし)。この数字は開発版のもの。予算配分・順位づけ・シンボル採点の修正([#142](https://github.com/flipslidersand-labs/context-smith/pull/142)・[#143](https://github.com/flipslidersand-labs/context-smith/pull/143)・[#151](https://github.com/flipslidersand-labs/context-smith/pull/151)・[#162](https://github.com/flipslidersand-labs/context-smith/pull/162))と [#164](https://github.com/flipslidersand-labs/context-smith/pull/164) は crates.io の 0.4.1 に入っている。[CHANGELOG.md](./CHANGELOG.md) のそれ以降の修正は未公開。限界: BM25 のみ(埋め込みなし)、比較対象は未チューニング、リポごとに 1 回の測定。シンボルの重み(0.5)と予算配分の規則は axum・clap・bat・scrapy・poetry で開発したため、この表はそれらのリポに対して楽観的。ripgrep・fd・hono・zod は、どのパラメータの選択にも使っていない。ripgrep は正解ファイルが大きく(中央値 約 9,400 トークン。他は約 3,500)、予算配分の規則が最も効く。この数字の再現手順(スクリプト・固定した候補・指標の定義): [bench/](./bench/README.md)。未解決の点: [#135](https://github.com/flipslidersand-labs/context-smith/issues/135)。
+**精度の目標は未達です([#135](https://github.com/flipslidersand-labs/context-smith/issues/135) は未解決)。** 下限(どのセルでも context-smith が単語一致 − 0.02 以上)は 27 セル中 25 で成立し、満たさないのは **poetry の 8k(-0.06)と 16k(-0.11)** の 2 つ。価値の目標(16k で単語一致を 0.05 以上上回る)は 9 リポ中 8 で成立し、外れるのは poetry(-0.11)で、Python。Rust の数字がそのまま通用するとは考えないこと。この測定では、poetry(0.25、0.29)と hono(0.81、0.86)で 8k から 16k に recall が下がる現象は起きていない。以前の値(master `aa4ef89`、[#164](https://github.com/flipslidersand-labs/context-smith/pull/164) より前)では起きており、[bench/](./bench/README.md) に残してある。正しいファイルが事前に分かっている場合に 16k に全文で入るものの上限(ceiling)は、axum 0.97、clap 0.87、bat 0.99、scrapy 0.97、poetry 0.99、hono 1.00、zod 0.68(bench による。ripgrep と fd は記載なし)。この数字は開発版のもの。予算配分・順位づけ・シンボル採点の修正([#142](https://github.com/flipslidersand-labs/context-smith/pull/142)・[#143](https://github.com/flipslidersand-labs/context-smith/pull/143)・[#151](https://github.com/flipslidersand-labs/context-smith/pull/151)・[#162](https://github.com/flipslidersand-labs/context-smith/pull/162))と [#164](https://github.com/flipslidersand-labs/context-smith/pull/164) は crates.io の 0.4.1 に入っている。[CHANGELOG.md](./CHANGELOG.md) のそれ以降の修正は未公開。限界: BM25 のみ(埋め込みなし)、比較対象は未チューニング、リポごとに 1 回の測定。シンボルの重み(0.5)と予算配分の規則は axum・clap・bat・scrapy・poetry で開発したため、この表はそれらのリポに対して楽観的。ripgrep・fd・hono・zod は、どのパラメータの選択にも使っていない。ripgrep は正解ファイルが大きく(中央値 約 9,400 トークン。他は約 3,500)、予算配分の規則が最も効く。この数字の再現手順(スクリプト・固定した候補・指標の定義): [bench/](./bench/README.md)。未解決の点: [#135](https://github.com/flipslidersand-labs/context-smith/issues/135)。
 
 ## ステータス
 
