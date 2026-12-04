@@ -697,10 +697,16 @@ fn build_index_with_scan(
     let mut force = force;
     let mut wipe_fts = false;
     if force {
-        // `--force` also recomputes embeddings: mark them stale (vectors stay
-        // usable until a new embedding pass replaces them).
-        db.connection()
-            .execute_batch("UPDATE embeddings SET content_sha = NULL;")?;
+        // `--force` also recomputes embeddings: mark each vector "re-embed pending"
+        // (`reembed:<sha>`, like `unreadable:<sha>` in the scan). `content_sha` no
+        // longer equals `blob_sha`, so the file is re-embedded, yet a vector stays
+        // usable while the file is unchanged (`search_vectors`); a NULL would let the
+        // vector of a file edited later back into search (#644). A NULL row (an older
+        // DB) and a row already marked are left as they are.
+        db.connection().execute_batch(
+            "UPDATE embeddings SET content_sha = 'reembed:' || content_sha
+             WHERE content_sha IS NOT NULL AND content_sha NOT LIKE 'reembed:%';",
+        )?;
     }
     {
         // Only a missing row means "no version"; other errors (SQLITE_BUSY, ...)
@@ -1718,15 +1724,11 @@ mod tests {
         assert_eq!(marked, 1, "marker is `reembed:` + the old blob_sha, once");
     }
 
-    /// An embedder that works for the first call and fails afterwards.
-    struct FailAfterFirstBatch(std::sync::atomic::AtomicUsize);
-    impl crate::embed::Embedder for FailAfterFirstBatch {
-        fn embed(
-            &self,
-            texts: &[String],
-            _mode: crate::embed::EmbedMode,
-        ) -> Result<Vec<Vec<f32>>> {
-            if self.0.fetch_add(1, std::sync::atomic::Ordering::SeqCst) >= 1 {
+    /// An embedder whose calls from the given 0-based number on fail.
+    struct FailFromCall(std::sync::atomic::AtomicUsize, usize);
+    impl crate::embed::Embedder for FailFromCall {
+        fn embed(&self, texts: &[String], _mode: crate::embed::EmbedMode) -> Result<Vec<Vec<f32>>> {
+            if self.0.fetch_add(1, std::sync::atomic::Ordering::SeqCst) >= self.1 {
                 anyhow::bail!("embedding service unavailable");
             }
             Ok(texts.iter().map(|_| vec![1.0, 0.0]).collect())
@@ -1746,17 +1748,22 @@ mod tests {
         let (tmp, repo) = repo_with(&files);
         let db = mem_db();
         build_index(&repo, &db, false).unwrap();
-        embed_every_file(&db);
+        // A real first embed, so the stored model id matches the embedder's.
+        let ok = FailFromCall(std::sync::atomic::AtomicUsize::new(0), usize::MAX);
+        assert_eq!(
+            crate::embed::populate_embeddings(tmp.path(), &ok, &db).unwrap(),
+            65
+        );
         build_index(&repo, &db, true).unwrap();
         assert_eq!(db.files_needing_embed().unwrap().len(), 65);
 
-        let flaky = FailAfterFirstBatch(std::sync::atomic::AtomicUsize::new(0));
+        let flaky = FailFromCall(std::sync::atomic::AtomicUsize::new(0), 1);
         assert!(crate::embed::populate_embeddings(tmp.path(), &flaky, &db).is_err());
         let marked = "SELECT COUNT(*) FROM embeddings WHERE content_sha LIKE 'reembed:%'";
         assert_eq!(count(&db, marked), 1, "the unreached row keeps its mark");
         assert_eq!(db.files_needing_embed().unwrap().len(), 1);
 
-        let ok = FailAfterFirstBatch(std::sync::atomic::AtomicUsize::new(0));
+        let ok = FailFromCall(std::sync::atomic::AtomicUsize::new(0), usize::MAX);
         assert_eq!(
             crate::embed::populate_embeddings(tmp.path(), &ok, &db).unwrap(),
             1
