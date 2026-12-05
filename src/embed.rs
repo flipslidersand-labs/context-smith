@@ -218,7 +218,7 @@ fn populate_embeddings_inner(
         let mut texts: Vec<String> = Vec::with_capacity(chunk.len());
         let mut blank_ids: Vec<i64> = Vec::new();
 
-        for (id, rel, sha) in chunk {
+        for (id, rel, _) in chunk {
             let abs_path = repo_root.join(rel);
             let content = match git_repo.read_indexed(&git_index, std::path::Path::new(rel)) {
                 Ok(s) => s,
@@ -233,9 +233,14 @@ fn populate_embeddings_inner(
                 blank_ids.push(*id);
                 continue;
             }
+            // Stamp the vector with the hash of the text just read (the same blob hash the
+            // scan stores as `blob_sha`), not the `blob_sha` from index.db: the file may have
+            // changed since the scan. A later change then shows as `content_sha != blob_sha`,
+            // so the vector is not ranked and the file is embedded again (#644).
+            let sha = git2::Oid::hash_object(git2::ObjectType::Blob, content.as_bytes())?;
             let truncated: String = content.chars().take(EMBED_CHAR_LIMIT).collect();
             ids.push(*id);
-            shas.push(sha.clone());
+            shas.push(sha.to_string());
             texts.push(truncated);
         }
 
@@ -1469,6 +1474,29 @@ mod tests {
         db
     }
 
+    /// Set every row's `blob_sha` to the git blob hash of the file now on disk, as the scan
+    /// does: embedding stamps vectors with the hash of the text it reads, so a fixture that
+    /// is meant to be "unchanged since the scan" needs the real hash.
+    fn use_real_blob_shas(dir: &std::path::Path, db: &crate::index_builder::IndexDb) {
+        let c = db.connection();
+        let rows: Vec<(i64, String)> = c
+            .prepare("SELECT id, path FROM files")
+            .unwrap()
+            .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))
+            .unwrap()
+            .collect::<rusqlite::Result<_>>()
+            .unwrap();
+        for (id, path) in rows {
+            let bytes = std::fs::read(dir.join(path)).unwrap();
+            let sha = git2::Oid::hash_object(git2::ObjectType::Blob, &bytes).unwrap();
+            c.execute(
+                "UPDATE files SET blob_sha = ?1 WHERE id = ?2",
+                params![sha.to_string(), id],
+            )
+            .unwrap();
+        }
+    }
+
     #[test]
     fn populate_embeddings_skips_unchanged_files() {
         // Write two temp files so populate_embeddings can read them.
@@ -1480,6 +1508,7 @@ mod tests {
         track_all(dir.path());
 
         let db = index_db_with_files(&[("a.rs", "sha-a"), ("b.rs", "sha-b")]);
+        use_real_blob_shas(dir.path(), &db);
 
         // First run: both files need embedding.
         let n = populate_embeddings(dir.path(), &MockEmbedder, &db).unwrap();
@@ -1516,6 +1545,7 @@ mod tests {
         std::fs::write(dir.path().join("b.rs"), "fn bb() {}").unwrap();
         track_all(dir.path());
         let db = index_db_with_files(&[("a.rs", "sha-a"), ("b.rs", "sha-b")]);
+        use_real_blob_shas(dir.path(), &db);
         (dir, db)
     }
 
@@ -1553,11 +1583,8 @@ mod tests {
         assert_eq!(get_meta(c, EMBED_DIM_KEY).unwrap().as_deref(), Some("4"));
         // Same model name, new dimension. The dimension is only observable when
         // the embedder is called, so one file changes to trigger a call.
-        c.execute(
-            "UPDATE files SET blob_sha = 'sha-a2' WHERE path = 'a.rs'",
-            [],
-        )
-        .unwrap();
+        std::fs::write(dir.path().join("a.rs"), "fn a2() {}").unwrap();
+        use_real_blob_shas(dir.path(), &db);
         assert_eq!(
             populate_embeddings(dir.path(), &IdEmbedder("m1", 8), &db).unwrap(),
             2
@@ -1655,7 +1682,7 @@ mod tests {
         assert_eq!(get_meta(c, EMBED_DIM_KEY).unwrap().as_deref(), Some("8"));
     }
 
-    /// Write `files` to a new git repo and an index db listing them (blob_sha `sha-<path>`).
+    /// Write `files` to a new git repo and an index db listing them (blob_sha: the hash of each file).
     fn repo_and_db(files: &[(&str, &str)]) -> (tempfile::TempDir, crate::index_builder::IndexDb) {
         let dir = tempfile::tempdir().unwrap();
         for (path, text) in files {
@@ -1667,7 +1694,9 @@ mod tests {
             .map(|(p, _)| (p.to_string(), format!("sha-{p}")))
             .collect();
         let rows: Vec<(&str, &str)> = rows.iter().map(|(p, s)| (p.as_str(), s.as_str())).collect();
-        (dir, index_db_with_files(&rows))
+        let db = index_db_with_files(&rows);
+        use_real_blob_shas(dir.path(), &db);
+        (dir, db)
     }
 
     fn file_id(c: &Connection, path: &str) -> i64 {
@@ -1695,6 +1724,37 @@ mod tests {
         assert_eq!(*rec.0.lock().unwrap(), vec!["fn a2() {}".to_string()]);
         let kept: Vec<i64> = stored_vectors(c).iter().map(|r| r.0).collect();
         assert_eq!(kept, vec![file_id(c, "a.rs")]);
+    }
+
+    /// #644 (1): the file changed between the scan (which stored `blob_sha` of v1) and the
+    /// embed read (v2). The vector is stamped with the hash of the text it was made from, so
+    /// it does not pass for a vector of v1: it is not ranked, and the file is embedded again.
+    #[test]
+    fn populate_embeddings_records_hash_of_text_read() {
+        let blob = |t: &str| {
+            git2::Oid::hash_object(git2::ObjectType::Blob, t.as_bytes())
+                .unwrap()
+                .to_string()
+        };
+        let (v1, v2) = ("fn v1() {}", "fn v2() { let _x = 1; }");
+        let (dir, db) = repo_and_db(&[("a.rs", v1)]);
+        let c = db.connection();
+        c.execute("UPDATE files SET blob_sha = ?1", [blob(v1)])
+            .unwrap();
+        // The file changes after the scan.
+        std::fs::write(dir.path().join("a.rs"), v2).unwrap();
+
+        let rec = RecordingEmbedder(Default::default());
+        assert_eq!(populate_embeddings(dir.path(), &rec, &db).unwrap(), 1);
+        assert_eq!(*rec.0.lock().unwrap(), vec![v2.to_string()]);
+
+        let stored = stored_vectors(c);
+        assert_eq!(stored.len(), 1);
+        assert_eq!(stored[0].2.as_deref(), Some(blob(v2).as_str()));
+        assert!(search_vectors(c, &[1.0, 0.0, 0.0], 10).unwrap().is_empty());
+        let needing = db.files_needing_embed().unwrap();
+        assert_eq!(needing.len(), 1, "{needing:?}");
+        assert_eq!(needing[0].1, "a.rs");
     }
 
     /// #635 (ii): on a model change where no file is left to embed (all blank), nothing can
@@ -1809,6 +1869,7 @@ mod tests {
         track_all(dir.path());
         let rows: Vec<(&str, &str)> = names.iter().map(|n| (n.as_str(), "sha")).collect();
         let db = index_db_with_files(&rows);
+        use_real_blob_shas(dir.path(), &db);
         let c = db.connection();
         let total = names.len();
         assert_eq!(
@@ -2512,6 +2573,7 @@ mod tests {
         track_all(dir.path());
         let rows: Vec<(&str, &str)> = names.iter().map(|n| (n.as_str(), "sha")).collect();
         let db = index_db_with_files(&rows);
+        use_real_blob_shas(dir.path(), &db);
         let embedder = FailOnSecondCall(std::sync::atomic::AtomicUsize::new(0));
         let r = populate_embeddings(dir.path(), &embedder, &db);
         assert!(r.is_err(), "later batch failure must surface");
