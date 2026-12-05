@@ -133,6 +133,7 @@ const EMBED_BATCH: usize = 64;
 /// vectors in the `embeddings` table.
 ///
 /// Only files where `embeddings.content_sha IS NULL OR content_sha != blob_sha`
+/// (this includes the `reembed:<sha>` mark that `index --force` writes)
 /// are re-embedded; unchanged files are left untouched. The exception is a
 /// change of embedder model or vector dimension (recorded in `meta` as
 /// `embed_model` / `embed_dim`): all stored vectors are then recomputed. Files are processed in
@@ -335,12 +336,14 @@ pub fn search_vectors(conn: &Connection, query: &[f32], top_n: usize) -> Result<
 
     // A vector whose `content_sha` differs from the file's current `blob_sha`
     // was made from older text: leave it out until the next embed replaces it
-    // (#617). A NULL `content_sha` (`--force` marks vectors stale but usable) or
-    // a missing `files` row is not judged.
+    // (#617). `--force` marks vectors `reembed:<sha>`: still usable while the file
+    // is unchanged (`sha` = `blob_sha`), left out once it is edited (#644). A NULL
+    // `content_sha` (a row from an older DB) or a missing `files` row is not judged.
     let mut stmt = conn.prepare(
         "SELECT e.file_id, e.vector
          FROM embeddings e LEFT JOIN files f ON f.id = e.file_id
-         WHERE e.content_sha IS NULL OR f.id IS NULL OR e.content_sha = f.blob_sha",
+         WHERE e.content_sha IS NULL OR f.id IS NULL OR e.content_sha = f.blob_sha
+            OR e.content_sha = 'reembed:' || f.blob_sha",
     )?;
     let mut rows = stmt.query([])?;
     while let Some(row) = rows.next()? {
@@ -872,8 +875,9 @@ mod tests {
 
     /// #617: a vector made from an older version of the file (its `content_sha`
     /// differs from the file's current `blob_sha`) must not be ranked. Rows with
-    /// no `content_sha` (marked stale by `--force`, still usable until replaced)
-    /// and rows without a `files` row are not judged here.
+    /// no `content_sha` (migrated from a DB that predates the column, still usable
+    /// until replaced) and rows without a `files` row are not judged here. `--force`
+    /// marks rows `reembed:<sha>` instead of clearing them (see the test below).
     #[test]
     fn search_vectors_skips_vector_of_edited_file() {
         let conn = mem_db();
@@ -907,6 +911,35 @@ mod tests {
             vec![2, 3, 4],
             "file 1's vector is from before its edit"
         );
+    }
+
+    /// #644: `--force` stores `reembed:<old blob_sha>`; the vector is ranked only while the
+    /// file still has that blob_sha.
+    #[test]
+    fn search_vectors_ranks_reembed_marked_vector_only_while_file_unchanged() {
+        let conn = mem_db();
+        conn.execute_batch(
+            "INSERT INTO files (id, path, lang, blob_sha) VALUES
+                 (1, 'edited.rs', 'rust', 'new'),
+                 (2, 'same.rs', 'rust', 'same');",
+        )
+        .unwrap();
+        for (id, v, sha) in [
+            (1i64, [1.0f32, 0.0], "reembed:old"),
+            (2, [0.8, 0.6], "reembed:same"),
+        ] {
+            conn.execute(
+                "INSERT INTO embeddings (file_id, vector, content_sha) VALUES (?1, ?2, ?3)",
+                rusqlite::params![id, vec_to_blob(&v), sha],
+            )
+            .unwrap();
+        }
+        let ids: Vec<i64> = search_vectors(&conn, &[1.0, 0.0], 10)
+            .unwrap()
+            .iter()
+            .map(|h| h.0)
+            .collect();
+        assert_eq!(ids, vec![2]);
     }
 
     #[test]
