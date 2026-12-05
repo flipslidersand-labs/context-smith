@@ -101,8 +101,9 @@ jobs:
   # crates.io に出る形(exclude 後の tarball)で build できるかを、公開前に毎回確かめる。
   # 公開は取り消せないので、パッケージ化の失敗(exclude の設定ミス・Cargo.lock のずれ)を
   # 本番の公開 job で初めて見つけないための確認。upload はしない。
-  # `cargo publish --dry-run` ではなく `cargo package` を使う: 前者はレジストリに同じ版が
-  # あると失敗する。公開後から次の版上げまでの間、master の PR が赤くなってしまう。
+  # `cargo package` はレジストリを見ず、公開済みの版でも通る(cargo 1.94.1 で公開済みの v0.4.1 を
+  # 実測)。`cargo publish --dry-run` も同じ実測で通ったが、公開手前の処理に依存するので、
+  # 必要な確認(tarball を作って展開先で build)だけを行う `cargo package` にした。
   package:
     name: package (cargo package)
     runs-on: ${{ vars.GATE_RUNNER }}
