@@ -875,8 +875,9 @@ mod tests {
 
     /// #617: a vector made from an older version of the file (its `content_sha`
     /// differs from the file's current `blob_sha`) must not be ranked. Rows with
-    /// no `content_sha` (marked stale by `--force`, still usable until replaced)
-    /// and rows without a `files` row are not judged here.
+    /// no `content_sha` (migrated from a DB that predates the column, still usable
+    /// until replaced) and rows without a `files` row are not judged here. `--force`
+    /// marks rows `reembed:<sha>` instead of clearing them (see the test below).
     #[test]
     fn search_vectors_skips_vector_of_edited_file() {
         let conn = mem_db();
