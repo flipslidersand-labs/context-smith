@@ -24,3 +24,6 @@ context.bundle/
 
 # Claude Code local state / worktrees
 .claude/
+
+# Python bytecode (bench/ scripts and tests)
+__pycache__/
