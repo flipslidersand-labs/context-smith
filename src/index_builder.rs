@@ -877,7 +877,7 @@ fn build_index_with_scan(
     }
     // --- Pass 2: resolve imports → deps table, in the same transaction so
     // a failure never leaves new symbols with stale deps (#494). ---
-    let go_modules = dep_builder::read_go_modules(repo.root(), &file_paths, &git_paths);
+    let go_modules = dep_builder::read_go_modules(repo, &git_index, &file_paths, &git_paths);
     dep_builder::build_deps_in_tx(db.connection(), &file_paths, &go_modules)?;
     tx.commit()
         .context("Failed to commit cleanup+Pass-1 transaction")?;
@@ -2016,6 +2016,53 @@ mod tests {
         build_index(&repo, &db, false).unwrap();
         assert_eq!(count(&db, "SELECT COUNT(*) FROM symbols WHERE name='b'"), 0);
         assert_eq!(count(&db, "SELECT COUNT(*) FROM fts_body"), 1);
+    }
+
+    /// A nested Go module whose edge exists only if `svc/go.mod` is read: without it the
+    /// legacy suffix match finds no `util` directory at the repo root.
+    const GO_MOD: &str = "module example.com/app\n\ngo 1.21\n";
+    const GO_MAIN: &str =
+        "package main\n\nimport \"example.com/app/util\"\n\nfunc main() { util.U() }\n";
+    const GO_UTIL: &str = "package util\n\nfunc U() {}\n";
+
+    fn go_repo() -> (TempDir, GitRepo) {
+        repo_with(&[
+            ("svc/go.mod", GO_MOD),
+            ("svc/main.go", GO_MAIN),
+            ("svc/util/u.go", GO_UTIL),
+        ])
+    }
+
+    #[test]
+    fn build_index_resolves_go_edges_through_tracked_go_mod() {
+        let (_tmp, repo) = go_repo();
+        let db = mem_db();
+        build_index(&repo, &db, false).unwrap();
+        assert_eq!(count(&db, "SELECT COUNT(*) FROM deps"), 1);
+    }
+
+    #[test]
+    fn build_index_ignores_go_mod_removed_from_git_index() {
+        let (tmp, repo) = go_repo();
+        untrack_from_index(tmp.path(), "svc/go.mod");
+        let db = mem_db();
+        build_index(&repo, &db, false).unwrap();
+        assert_eq!(count(&db, "SELECT COUNT(*) FROM deps"), 0);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn build_index_does_not_block_on_go_mod_replaced_by_fifo() {
+        let (tmp, repo) = go_repo();
+        let go_mod = tmp.path().join("svc/go.mod");
+        std::fs::remove_file(&go_mod).unwrap();
+        match std::process::Command::new("mkfifo").arg(&go_mod).status() {
+            Ok(s) if s.success() => {}
+            _ => return, // mkfifo unavailable: skip
+        }
+        let db = mem_db();
+        build_index(&repo, &db, false).unwrap();
+        assert_eq!(count(&db, "SELECT COUNT(*) FROM deps"), 0);
     }
 
     #[test]
