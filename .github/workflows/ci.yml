@@ -100,9 +100,11 @@ jobs:
 
   # crates.io に出る形(exclude 後の tarball)で build できるかを、公開前に毎回確かめる。
   # 公開は取り消せないので、パッケージ化の失敗(exclude の設定ミス・Cargo.lock のずれ)を
-  # 最初の本番公開(prepare-release.yml の publish)で初めて見つけないための dry-run。upload はしない。
+  # 本番の公開 job で初めて見つけないための確認。upload はしない。
+  # `cargo publish --dry-run` ではなく `cargo package` を使う: 前者はレジストリに同じ版が
+  # あると失敗する。公開後から次の版上げまでの間、master の PR が赤くなってしまう。
   package:
-    name: package (cargo publish --dry-run)
+    name: package (cargo package)
     runs-on: ${{ vars.GATE_RUNNER }}
     permissions:
       contents: read
@@ -119,8 +121,8 @@ jobs:
       - name: Cache cargo
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
 
-      - name: cargo publish --dry-run
-        run: cargo publish --dry-run --locked
+      - name: cargo package
+        run: cargo package --locked
 
   # bench/ の純関数 (metrics.py など) の unittest。サードパーティ依存なし・クローン不要 (#634)。
   # Python は runner 同梱のものを使う (setup-python は足さない)。-I で環境変数と cwd の影響を切る。

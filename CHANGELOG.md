@@ -64,7 +64,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [0.6.0] - 2026-11-23 (not published to crates.io)
 
-Tagged `v0.6.0` with a GitHub Release, but never published to crates.io: by then more than 80 commits had landed, so the next release (published by the release PR with crates.io trusted publishing) carries them together. crates.io goes from 0.4.1 to that release.
+Tagged `v0.6.0` with a GitHub Release, but not published to crates.io: more than 80 commits have landed since this version was prepared, so the next release carries them together. crates.io goes from 0.4.1 to that release.
 
 ### Breaking
 - `select_candidates` now returns `Result<Selection, SelectError>` instead of `Result<Vec<Candidate>>`; use `.candidates` for the old value (#400).
