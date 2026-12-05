@@ -4,6 +4,9 @@ use std::path::{Path, PathBuf};
 use crate::path_kind;
 use crate::Language;
 
+/// Cap on the patch returned by `GitRepo::recent_diff`.
+const DIFF_MAX_BYTES: usize = 512 * 1024; // 512 KiB
+
 /// True if the commit's raw object records a parent, even when libgit2 hides it
 /// (shallow boundary). A true root has no `parent ` header line.
 fn has_raw_parent(repo: &git2::Repository, commit: &git2::Commit) -> Result<bool> {
@@ -306,8 +309,6 @@ impl GitRepo {
     /// is taken against that commit's tree instead (older history is unavailable).
     /// Non-UTF-8 lines are converted lossily (U+FFFD), not dropped.
     pub fn recent_diff(&self, n_commits: usize) -> Result<String> {
-        const DIFF_MAX_BYTES: usize = 512 * 1024; // 512 KiB
-
         let repo = git2::Repository::open(&self.root)
             .with_context(|| format!("Failed to open git repo at {:?}", self.root))?;
         let head_commit = match repo.head() {
@@ -357,12 +358,27 @@ impl GitRepo {
         // shown. A deleted file (e.g. a removed `.env`) is not in the index, so
         // its `-` lines cannot leak a secret into the bundle (#447).
         let index = repo.index()?;
+        let mut late_calls = 0;
+        Self::capped_patch(&diff, &index, DIFF_MAX_BYTES, &mut late_calls)
+    }
+
+    /// Render `diff` as a patch of at most `max_bytes`, keeping only tracked
+    /// files with a known language. Once the cap is hit the walk is aborted
+    /// instead of scanning the rest of the diff. `late_calls` counts callback
+    /// invocations after truncation was decided (0 once the walk aborts).
+    fn capped_patch(
+        diff: &git2::Diff<'_>,
+        index: &git2::Index,
+        max_bytes: usize,
+        late_calls: &mut usize,
+    ) -> Result<String> {
         let mut cached: Option<(Vec<u8>, bool)> = None;
         let mut patch = String::new();
         let mut truncated = false;
-        diff.print(git2::DiffFormat::Patch, |delta, _hunk, line| {
+        let printed = diff.print(git2::DiffFormat::Patch, |delta, _hunk, line| {
             if truncated {
-                return true;
+                *late_calls += 1;
+                return false;
             }
             let allowed = match delta.new_file().path() {
                 Some(path) if delta.status() != git2::Delta::Deleted => {
@@ -393,14 +409,22 @@ impl GitRepo {
                 _ => None,
             };
             let extra = prefix.map_or(0, char::len_utf8);
-            if patch.len() + extra + s.len() > DIFF_MAX_BYTES {
+            if patch.len() + extra + s.len() > max_bytes {
                 truncated = true;
-            } else {
-                patch.extend(prefix);
-                patch.push_str(s);
+                // Returning false aborts the walk; git2 reports it as an error.
+                return false;
             }
+            patch.extend(prefix);
+            patch.push_str(s);
             true
-        })?;
+        });
+        // The abort above surfaces as an Err; it is expected when truncated.
+        // Any other error is still propagated.
+        if let Err(e) = printed {
+            if !truncated {
+                return Err(e.into());
+            }
+        }
         if truncated {
             patch.push_str("\n[diff truncated]\n");
         }
@@ -1211,6 +1235,30 @@ mod tests {
         let diff = repo.recent_diff(1).unwrap();
         assert!(diff.ends_with("[diff truncated]\n"));
         assert!(diff.len() <= 512 * 1024 + "\n[diff truncated]\n".len());
+    }
+
+    #[test]
+    fn recent_diff_stops_walking_once_truncated() {
+        let tmp = TempDir::new().unwrap();
+        // ~680 KB in one file plus a second file after it: both are past the cap.
+        let big = "0123456789abcdef\n".repeat(40_000);
+        commit_files(
+            tmp.path(),
+            &[("a.rs", big.as_str()), ("b.rs", big.as_str())],
+            &[],
+        );
+        let git = git2::Repository::open(tmp.path()).unwrap();
+        let tree = git.head().unwrap().peel_to_tree().unwrap();
+        let diff = git.diff_tree_to_tree(None, Some(&tree), None).unwrap();
+        let index = git.index().unwrap();
+        let mut late_calls = 0;
+        let patch = GitRepo::capped_patch(&diff, &index, DIFF_MAX_BYTES, &mut late_calls).unwrap();
+        assert!(patch.ends_with("\n[diff truncated]\n"), "marker missing");
+        assert!(patch.len() <= DIFF_MAX_BYTES + "\n[diff truncated]\n".len());
+        assert_eq!(late_calls, 0, "callback ran after truncation");
+        // The public entry point behaves the same.
+        let repo = GitRepo::new(tmp.path()).unwrap();
+        assert!(repo.recent_diff(1).unwrap().ends_with("[diff truncated]\n"));
     }
 
     #[test]
