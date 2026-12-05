@@ -1,4 +1,4 @@
-use crate::Language;
+use crate::{GitRepo, Language};
 use anyhow::Result;
 use rusqlite::{params, Connection};
 use std::collections::HashMap;
@@ -729,23 +729,29 @@ fn go_import_paths(src: &str) -> Vec<&str> {
 /// A Go module: the repo-relative directory holding its `go.mod` and its `module` path.
 pub type GoModule = (PathBuf, String);
 
-/// Read the `module` path from `<dir>/go.mod`. Returns None if absent, a symlink,
-/// unreadable, oversized, or without a `module` line.
-fn read_go_mod_file(dir: &Path) -> Option<String> {
-    let p = dir.join("go.mod");
-    let meta = std::fs::symlink_metadata(&p).ok()?;
-    if !meta.is_file() || meta.len() > 1 << 20 {
-        return None;
+/// Read the `module` path from `<dir>/go.mod` (`dir` is repo-relative) through
+/// [`GitRepo::read_indexed`], so it gets the same checks as every other file: it must be in
+/// the git index, stay inside the repo, and be a regular file opened without blocking.
+/// Returns None if absent, unreadable, refused, oversized, or without a `module` line.
+fn read_go_mod_file(repo: &GitRepo, index: &git2::Index, dir: &Path) -> Option<String> {
+    let rel = dir.join("go.mod");
+    match repo.read_indexed(index, &rel) {
+        Ok(src) => parse_go_module(&src),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
+        Err(e) => {
+            crate::path_kind::warn(&format!("warn: skip {:?}: {e}", repo.root().join(&rel)));
+            None
+        }
     }
-    parse_go_module(&std::fs::read_to_string(&p).ok()?)
 }
 
 /// Collect every `go.mod` that governs a tracked `.go` file: the repo root plus each
 /// ancestor directory of a tracked Go file (#429). Only those directories are probed, and
-/// only if the `go.mod` itself is in `tracked` (repo-relative paths); untracked or ignored
-/// `go.mod` files are ignored like any other untracked file (#441).
-pub fn read_go_modules(
-    root: &Path,
+/// only if the `go.mod` itself is in `tracked` (repo-relative paths) and in the git `index`;
+/// untracked or ignored `go.mod` files are ignored like any other untracked file (#441).
+pub(crate) fn read_go_modules(
+    repo: &GitRepo,
+    index: &git2::Index,
     file_paths: &HashMap<i64, PathBuf>,
     tracked: &std::collections::HashSet<String>,
 ) -> Vec<GoModule> {
@@ -765,7 +771,7 @@ pub fn read_go_modules(
     dirs.insert(PathBuf::new());
     dirs.into_iter()
         .filter(|d| tracked.contains(&d.join("go.mod").to_string_lossy().to_string()))
-        .filter_map(|d| read_go_mod_file(&root.join(&d)).map(|m| (d, m)))
+        .filter_map(|d| read_go_mod_file(repo, index, &d).map(|m| (d, m)))
         .collect()
 }
 
@@ -1028,8 +1034,17 @@ mod tests {
 
     #[test]
     fn read_go_modules_finds_root_and_nested_go_mod() {
-        let d = std::env::temp_dir().join(format!("cs429-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&d);
+        let tmp = tempfile::TempDir::new().unwrap();
+        let d = tmp.path().to_path_buf();
+        let git = git2::Repository::init(&d).unwrap();
+        let repo = GitRepo::new(&d).unwrap();
+        let stage = |rels: &[&str]| {
+            let mut idx = git.index().unwrap();
+            for r in rels {
+                idx.add_path(Path::new(r)).unwrap();
+            }
+            idx
+        };
         std::fs::create_dir_all(d.join("svc/inner")).unwrap();
         std::fs::create_dir_all(d.join("other")).unwrap();
         let paths: HashMap<i64, PathBuf> = [
@@ -1042,14 +1057,18 @@ mod tests {
             ["go.mod", "svc/go.mod", "svc/inner/go.mod"]
                 .map(String::from)
                 .into();
-        assert!(read_go_modules(&d, &paths, &tracked).is_empty());
+        let empty = stage(&[]);
+        assert!(read_go_modules(&repo, &empty, &paths, &tracked).is_empty());
         std::fs::write(d.join("go.mod"), "module example.com/app\n").unwrap();
         std::fs::write(d.join("svc/go.mod"), "module github.com/o/other\n").unwrap();
         // block form ignored; unrelated dir without go.mod skipped
         std::fs::write(d.join("svc/inner/go.mod"), "module (\n\tx\n)\n").unwrap();
         // an untracked go.mod is ignored (#441)
         std::fs::write(d.join("other/go.mod"), "module example.com/untracked\n").unwrap();
-        let mut got = read_go_modules(&d, &paths, &tracked);
+        // Present in `tracked` (HEAD) but never staged: not in the git index, so not read.
+        assert!(read_go_modules(&repo, &empty, &paths, &tracked).is_empty());
+        let idx = stage(&["go.mod", "svc/go.mod", "svc/inner/go.mod"]);
+        let mut got = read_go_modules(&repo, &idx, &paths, &tracked);
         got.sort();
         assert_eq!(
             got,
@@ -1061,10 +1080,9 @@ mod tests {
         // root go.mod not tracked: ignored too
         let only_svc: std::collections::HashSet<String> = ["svc/go.mod".to_string()].into();
         assert_eq!(
-            read_go_modules(&d, &paths, &only_svc),
+            read_go_modules(&repo, &idx, &paths, &only_svc),
             vec![(PathBuf::from("svc"), "github.com/o/other".to_string())]
         );
-        std::fs::remove_dir_all(&d).unwrap();
     }
 
     #[test]
