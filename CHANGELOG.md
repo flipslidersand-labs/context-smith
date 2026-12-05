@@ -62,7 +62,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - With `remote-embed`, `index` no longer embeds a file that is empty or only whitespace (it drops that file's stored vector), and `select` no longer lets blank or unreadable files take the vector seeds: when they fill the top candidates the vector ranking is fetched again, deeper (up to 3000), so real files still become seeds (#635).
 - `bench/cands-*.json` no longer contain Windows home-directory paths that the old `private_paths_scrubbed` left in issue bodies; they were replaced in place with the current function, without re-fetching (#641).
 
-## [0.6.0] - 2026-11-23
+## [0.6.0] - 2026-11-23 (not published to crates.io)
+
+Tagged `v0.6.0` with a GitHub Release, but never published to crates.io: by then more than 80 commits had landed, so the next release (published by the release PR with crates.io trusted publishing) carries them together. crates.io goes from 0.4.1 to that release.
 
 ### Breaking
 - `select_candidates` now returns `Result<Selection, SelectError>` instead of `Result<Vec<Candidate>>`; use `.candidates` for the old value (#400).
