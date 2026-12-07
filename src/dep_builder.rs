@@ -870,13 +870,10 @@ mod tests {
     }
 
     fn mem_db() -> Connection {
-        let conn = Connection::open_in_memory().unwrap();
-        conn.execute_batch(
-            "CREATE TABLE symbols (file_id INTEGER, name TEXT, kind TEXT);
-             CREATE TABLE deps (from_file INTEGER, to_file INTEGER,
-                                PRIMARY KEY (from_file, to_file));",
-        )
-        .unwrap();
+        // Production schema (#525). The tests below insert symbols/edges for ids that
+        // have no `files` row (to check unknown ids are skipped), so FKs are off.
+        let conn = crate::index_builder::IndexDb::schema_connection();
+        conn.execute_batch("PRAGMA foreign_keys = OFF;").unwrap();
         conn
     }
 
@@ -1815,10 +1812,10 @@ mod tests {
     fn build_deps_inserts_edges_and_skips_self_and_unknown_files() {
         let conn = mem_db();
         conn.execute_batch(
-            "INSERT INTO symbols VALUES (1, 'crate::b', 'import');
-             INSERT INTO symbols VALUES (1, 'crate::a', 'import');
-             INSERT INTO symbols VALUES (9, 'crate::b', 'import');
-             INSERT INTO symbols VALUES (1, 'foo', 'function');
+            "INSERT INTO symbols (file_id, name, kind) VALUES (1, 'crate::b', 'import');
+             INSERT INTO symbols (file_id, name, kind) VALUES (1, 'crate::a', 'import');
+             INSERT INTO symbols (file_id, name, kind) VALUES (9, 'crate::b', 'import');
+             INSERT INTO symbols (file_id, name, kind) VALUES (1, 'foo', 'function');
              INSERT INTO deps VALUES (7, 8);",
         )
         .unwrap();
@@ -1853,13 +1850,13 @@ mod tests {
         for i in 1..=12 {
             paths.insert(i, PathBuf::from(format!("src/d{i}.json")));
             conn.execute(
-                "INSERT INTO symbols VALUES (100, ?1, 'import')",
+                "INSERT INTO symbols (file_id, name, kind) VALUES (100, ?1, 'import')",
                 [format!("import d{i} from './d{i}.json'")],
             )
             .unwrap();
         }
         conn.execute(
-            "INSERT INTO symbols VALUES (100, \"import r from './real'\", 'import')",
+            "INSERT INTO symbols (file_id, name, kind) VALUES (100, \"import r from './real'\", 'import')",
             [],
         )
         .unwrap();

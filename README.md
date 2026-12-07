@@ -44,6 +44,11 @@ contextsmith index --repo ./my-project
 Generates a SQLite index at `./my-project/.contextsmith/index.db`. The file list,
 symbols, dependencies, and the BM25 full-text index all live in a single file.
 
+The file list comes from the tree of `HEAD`; the content of each file is read from the working tree (only if the file is also in the git index):
+
+- A new file that is only `git add`ed is not in `HEAD`, so it is not indexed until its first commit. Until then `query` / `build` cannot find it (for example `No matching files found for task: ...`).
+- A file that you `git rm --cached` is still in `HEAD` but is no longer read, and (for a source file in a language contextsmith knows) its rows are dropped from `index.db` on the next `index`.
+
 For small repositories (rule of thumb: source under 10 MB) you can commit `index.db`
 to share it with your team. Only open an `index.db` from a source you trust: contextsmith refuses one that contains triggers or views, but delete a file you did not build yourself.
 
