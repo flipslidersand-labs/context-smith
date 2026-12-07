@@ -305,6 +305,16 @@ impl IndexDb {
         Ok(IndexDb { conn })
     }
 
+    /// A bare in-memory connection carrying the production schema (`init_schema`),
+    /// so test fixtures cannot drift from it (#525). Foreign keys are enforced as in
+    /// production; a test that needs orphan rows runs `PRAGMA foreign_keys = OFF`.
+    #[cfg(test)]
+    pub(crate) fn schema_connection() -> Connection {
+        let db = IndexDb::open_in_memory().unwrap();
+        db.init_schema().unwrap();
+        db.conn
+    }
+
     /// The repository root recorded when the index was built (`meta.repo_root`),
     /// or `None` if absent (older or hand-made index).
     pub fn recorded_repo_root(&self) -> Option<String> {
