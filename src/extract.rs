@@ -12,20 +12,11 @@ impl SymbolExtractor {
         source: &str,
         lang: Language,
     ) -> Result<Vec<(String, SymbolKind)>> {
-        type Collect = fn(tree_sitter::Node, &[u8], &Path) -> Vec<(String, SymbolKind)>;
-        // (grammar, label for error messages, collector)
-        let (grammar, name, collect): (tree_sitter::Language, &str, Collect) = match lang {
-            Language::Rust => (
-                tree_sitter_rust::LANGUAGE.into(),
-                "Rust",
-                collect_rust_symbols,
-            ),
-            Language::Python => (
-                tree_sitter_python::LANGUAGE.into(),
-                "Python",
-                collect_python_symbols,
-            ),
-            Language::Go => (tree_sitter_go::LANGUAGE.into(), "Go", collect_go_symbols),
+        // (grammar, label for error messages, per-node visitor)
+        let (grammar, name, visit): (tree_sitter::Language, &str, Visit) = match lang {
+            Language::Rust => (tree_sitter_rust::LANGUAGE.into(), "Rust", visit_rust),
+            Language::Python => (tree_sitter_python::LANGUAGE.into(), "Python", visit_python),
+            Language::Go => (tree_sitter_go::LANGUAGE.into(), "Go", visit_go),
             Language::TypeScript => {
                 // TSX is not a superset of TS: `<T>x` assertions and `<T>(x) => x` parse as JSX
                 // there. Use the TSX grammar only for `.tsx`; `.ts`/`.mts`/`.cts` use plain TS.
@@ -34,22 +25,23 @@ impl SymbolExtractor {
                 } else {
                     tree_sitter_typescript::LANGUAGE_TYPESCRIPT
                 };
-                (grammar.into(), "TypeScript", collect_ecma_symbols)
+                (grammar.into(), "TypeScript", visit_ecma)
             }
             Language::JavaScript => (
                 tree_sitter_javascript::LANGUAGE.into(),
                 "JavaScript",
-                collect_ecma_symbols,
+                visit_ecma,
             ),
-            Language::Ruby => (
-                tree_sitter_ruby::LANGUAGE.into(),
-                "Ruby",
-                collect_ruby_symbols,
-            ),
+            Language::Ruby => (tree_sitter_ruby::LANGUAGE.into(), "Ruby", visit_ruby),
             Language::Unknown => return Ok(vec![]),
         };
         let tree = Self::parse(path, source, grammar, name)?;
-        Ok(collect(tree.root_node(), source.as_bytes(), path))
+        Ok(collect_symbols(
+            tree.root_node(),
+            source.as_bytes(),
+            path,
+            visit,
+        ))
     }
 
     /// Parse `source` with `grammar`; `name` only labels error messages.
@@ -93,29 +85,45 @@ fn node_text<'a>(node: tree_sitter::Node, src: &'a [u8]) -> &'a str {
     std::str::from_utf8(&src[node.byte_range()]).unwrap_or("")
 }
 
-fn collect_rust_symbols(
+/// Per-language arm: records the symbols for `node` itself. The shared [`walk`] owns the
+/// depth limit and the pre-order descent into every child.
+type Visit = fn(tree_sitter::Node, &[u8], &mut Vec<(String, SymbolKind)>);
+
+/// Shared entry: walk `root` with `visit`, then warn once if the depth limit cut anything.
+fn collect_symbols(
     root: tree_sitter::Node,
     src: &[u8],
     path: &Path,
+    visit: Visit,
 ) -> Vec<(String, SymbolKind)> {
     let mut out = Vec::new();
     let mut truncated = false;
-    traverse_rust(root, src, &mut out, 0, &mut truncated);
+    walk(root, src, &mut out, 0, &mut truncated, visit);
     warn_if_truncated(path, truncated);
     out
 }
 
-fn traverse_rust(
+fn walk(
     node: tree_sitter::Node,
     src: &[u8],
     out: &mut Vec<(String, SymbolKind)>,
     depth: usize,
     truncated: &mut bool,
+    visit: Visit,
 ) {
     if depth > MAX_WALK_DEPTH {
         *truncated = true;
         return;
     }
+    visit(node, src, out);
+    for i in 0..node.child_count() as u32 {
+        if let Some(child) = node.child(i) {
+            walk(child, src, out, depth + 1, truncated, visit);
+        }
+    }
+}
+
+fn visit_rust(node: tree_sitter::Node, src: &[u8], out: &mut Vec<(String, SymbolKind)>) {
     match node.kind() {
         "function_item" => {
             if let Some(name) = node.child_by_field_name("name") {
@@ -166,36 +174,9 @@ fn traverse_rust(
         }
         _ => {}
     }
-    for i in 0..node.child_count() as u32 {
-        if let Some(child) = node.child(i) {
-            traverse_rust(child, src, out, depth + 1, truncated);
-        }
-    }
 }
 
-fn collect_python_symbols(
-    root: tree_sitter::Node,
-    src: &[u8],
-    path: &Path,
-) -> Vec<(String, SymbolKind)> {
-    let mut out = Vec::new();
-    let mut truncated = false;
-    collect_python_node(root, src, &mut out, 0, &mut truncated);
-    warn_if_truncated(path, truncated);
-    out
-}
-
-fn collect_python_node(
-    node: tree_sitter::Node,
-    src: &[u8],
-    out: &mut Vec<(String, SymbolKind)>,
-    depth: usize,
-    truncated: &mut bool,
-) {
-    if depth > MAX_WALK_DEPTH {
-        *truncated = true;
-        return;
-    }
+fn visit_python(node: tree_sitter::Node, src: &[u8], out: &mut Vec<(String, SymbolKind)>) {
     match node.kind() {
         "function_definition" => {
             if let Some(name) = node.child_by_field_name("name") {
@@ -212,38 +193,11 @@ fn collect_python_node(
         }
         _ => {}
     }
-    for i in 0..node.child_count() as u32 {
-        if let Some(child) = node.child(i) {
-            collect_python_node(child, src, out, depth + 1, truncated);
-        }
-    }
 }
 
 /// Symbol collector shared by TypeScript and JavaScript (TS is a superset of the
 /// JS node kinds; unknown kinds are simply ignored).
-fn collect_ecma_symbols(
-    root: tree_sitter::Node,
-    src: &[u8],
-    path: &Path,
-) -> Vec<(String, SymbolKind)> {
-    let mut out = Vec::new();
-    let mut truncated = false;
-    collect_ecma_node(root, src, &mut out, 0, &mut truncated);
-    warn_if_truncated(path, truncated);
-    out
-}
-
-fn collect_ecma_node(
-    node: tree_sitter::Node,
-    src: &[u8],
-    out: &mut Vec<(String, SymbolKind)>,
-    depth: usize,
-    truncated: &mut bool,
-) {
-    if depth > MAX_WALK_DEPTH {
-        *truncated = true;
-        return;
-    }
+fn visit_ecma(node: tree_sitter::Node, src: &[u8], out: &mut Vec<(String, SymbolKind)>) {
     match node.kind() {
         "function_declaration"
         | "generator_function_declaration"
@@ -297,36 +251,9 @@ fn collect_ecma_node(
         }
         _ => {}
     }
-    for i in 0..node.child_count() as u32 {
-        if let Some(child) = node.child(i) {
-            collect_ecma_node(child, src, out, depth + 1, truncated);
-        }
-    }
 }
 
-fn collect_go_symbols(
-    root: tree_sitter::Node,
-    src: &[u8],
-    path: &Path,
-) -> Vec<(String, SymbolKind)> {
-    let mut out = Vec::new();
-    let mut truncated = false;
-    collect_go_node(root, src, &mut out, 0, &mut truncated);
-    warn_if_truncated(path, truncated);
-    out
-}
-
-fn collect_go_node(
-    node: tree_sitter::Node,
-    src: &[u8],
-    out: &mut Vec<(String, SymbolKind)>,
-    depth: usize,
-    truncated: &mut bool,
-) {
-    if depth > MAX_WALK_DEPTH {
-        *truncated = true;
-        return;
-    }
+fn visit_go(node: tree_sitter::Node, src: &[u8], out: &mut Vec<(String, SymbolKind)>) {
     match node.kind() {
         "function_declaration" | "method_declaration" => {
             if let Some(name) = node.child_by_field_name("name") {
@@ -350,36 +277,9 @@ fn collect_go_node(
         }
         _ => {}
     }
-    for i in 0..node.child_count() as u32 {
-        if let Some(child) = node.child(i) {
-            collect_go_node(child, src, out, depth + 1, truncated);
-        }
-    }
 }
 
-fn collect_ruby_symbols(
-    root: tree_sitter::Node,
-    src: &[u8],
-    path: &Path,
-) -> Vec<(String, SymbolKind)> {
-    let mut out = Vec::new();
-    let mut truncated = false;
-    collect_ruby_node(root, src, &mut out, 0, &mut truncated);
-    warn_if_truncated(path, truncated);
-    out
-}
-
-fn collect_ruby_node(
-    node: tree_sitter::Node,
-    src: &[u8],
-    out: &mut Vec<(String, SymbolKind)>,
-    depth: usize,
-    truncated: &mut bool,
-) {
-    if depth > MAX_WALK_DEPTH {
-        *truncated = true;
-        return;
-    }
+fn visit_ruby(node: tree_sitter::Node, src: &[u8], out: &mut Vec<(String, SymbolKind)>) {
     match node.kind() {
         "method" | "singleton_method" => {
             if let Some(name) = node.child_by_field_name("name") {
@@ -409,11 +309,6 @@ fn collect_ruby_node(
             }
         }
         _ => {}
-    }
-    for i in 0..node.child_count() as u32 {
-        if let Some(child) = node.child(i) {
-            collect_ruby_node(child, src, out, depth + 1, truncated);
-        }
     }
 }
 
