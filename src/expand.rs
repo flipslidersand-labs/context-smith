@@ -257,11 +257,9 @@ mod tests {
     use super::*;
 
     fn graph(edges: &[(i64, i64)]) -> Connection {
-        let conn = Connection::open_in_memory().unwrap();
-        conn.execute_batch(
-            "CREATE TABLE deps (from_file INTEGER NOT NULL, to_file INTEGER NOT NULL);",
-        )
-        .unwrap();
+        // Production schema (#525); edges name ids with no `files` row, so FKs are off.
+        let conn = crate::index_builder::IndexDb::schema_connection();
+        conn.execute_batch("PRAGMA foreign_keys = OFF;").unwrap();
         for (a, b) in edges {
             conn.execute("INSERT INTO deps VALUES (?1, ?2)", [a, b])
                 .unwrap();
@@ -486,11 +484,9 @@ mod bfs_tests {
 
     /// In-memory graph with the given `from -> to` import edges.
     fn graph(edges: &[(i64, i64)]) -> Connection {
-        let conn = Connection::open_in_memory().unwrap();
-        conn.execute_batch(
-            "CREATE TABLE deps (from_file INTEGER NOT NULL, to_file INTEGER NOT NULL);",
-        )
-        .unwrap();
+        // Production schema (#525); edges name ids with no `files` row, so FKs are off.
+        let conn = crate::index_builder::IndexDb::schema_connection();
+        conn.execute_batch("PRAGMA foreign_keys = OFF;").unwrap();
         for (a, b) in edges {
             conn.execute("INSERT INTO deps VALUES (?1, ?2)", [a, b])
                 .unwrap();
