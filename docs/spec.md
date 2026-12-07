@@ -40,7 +40,7 @@ contextsmith query --repo ./project --task "認証エラーを調査" --format j
 
 索引の対象は `HEAD` のツリーにあるファイルで、内容は作業ツリーから読む(git index にもあるものだけ)。
 `git add` しただけの新規ファイルは最初のコミットまで索引に入らず、`query` / `build` で `No matching files found` になりうる。
-`git rm --cached` したファイルは読まれなくなり、次の `index` で `index.db` から行が消える。
+`git rm --cached` したファイルは読まれなくなり、次の `index` で `index.db` から行が消える(言語を判別できるソースファイルの場合)。
 
 ## 出力バンドル
 

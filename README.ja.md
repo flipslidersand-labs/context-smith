@@ -42,7 +42,7 @@ contextsmith index --repo ./my-project
 ファイル一覧は `HEAD` のツリーから作り、各ファイルの内容は作業ツリーから読む(git index にもあるファイルだけ)。
 
 - `git add` しただけの新規ファイルは `HEAD` に無いので、最初のコミットまで索引に入らない。それまでは `query` / `build` で見つからない(例: `No matching files found for task: ...`)。
-- `git rm --cached` したファイルは `HEAD` には残るが読まれなくなり、次の `index` で `index.db` から行が消える。
+- `git rm --cached` したファイルは `HEAD` には残るが読まれなくなり、次の `index` で `index.db` から行が消える(言語を判別できるソースファイルの場合)。
 
 小規模リポジトリ（目安: ソース 10MB 以下）なら `index.db` を git 管理してチーム共有できる。信頼できる入手元の `index.db` だけを使うこと(trigger / view を含むものは拒否するが、自分で作っていないファイルは削除して作り直す)。
 
