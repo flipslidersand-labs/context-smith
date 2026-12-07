@@ -27,6 +27,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `GitRepo::ensure_has_commits` (public) returns the same "has no commits yet" error as `index` for a repo whose HEAD is unborn, so callers can check before creating any output (#599).
 
 ### Changed
+- **BREAKING (library users):** `GitRepo::canonical_root` is no longer public; nothing outside the crate used it (#576).
 - `index.db` no longer stores `symbols.line` and `symbols.snippet` (nothing read them, and they made the DB much larger). `EXTRACT_VERSION` is 11 (was 10): an existing index is rebuilt in full on the next `index` (the old `symbols` table is recreated), so re-index once after upgrading.
 - Internal: `Language` and `SymbolKind` moved from `src/lib.rs` to `src/language.rs`; behavior is unchanged (#546).
 - Internal: `GitRepo` and the path-safety checks (`read_within_root` and friends) moved from `src/lib.rs` to `src/git.rs`; behavior and the public API are unchanged (#547).
