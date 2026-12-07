@@ -33,6 +33,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Internal: `Language` and `SymbolKind` moved from `src/lib.rs` to `src/language.rs`; behavior is unchanged (#546).
 - Internal: `GitRepo` and the path-safety checks (`read_within_root` and friends) moved from `src/lib.rs` to `src/git.rs`; behavior and the public API are unchanged (#547).
 - Internal: `SymbolExtractor` and the per-language symbol walkers (`collect_*`) moved from `src/lib.rs` to `src/extract.rs`; behavior and the public API are unchanged (#548).
+- docs: clarify that the index is built from HEAD (a file that is only `git add`ed is indexed after its first commit; a `git rm --cached` file is dropped on the next `index`) (#588).
 
 ### Removed
 - `CONTEXTSMITH_EXPAND=ppr` (personalized PageRank, experimental) is removed after the bench rejected it (ADR-005); the value is now rejected as unknown like any other. `bfs-capped` (default) and `bfs` are unchanged (#533).
