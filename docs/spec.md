@@ -38,6 +38,10 @@ contextsmith query --repo ./project --task "認証エラーを調査" --format j
 小規模リポジトリ（目安: ソースコード 10MB 以下）であれば `index.db` を git 管理対象にして
 チームで共有できる。大規模リポジトリの場合は `.gitignore` に追加することを推奨する。
 
+索引の対象は `HEAD` のツリーにあるファイルで、内容は作業ツリーから読む(git index にもあるものだけ)。
+`git add` しただけの新規ファイルは最初のコミットまで索引に入らず、`query` / `build` で `No matching files found` になりうる。
+`git rm --cached` したファイルは読まれなくなり、次の `index` で `index.db` から行が消える。
+
 ## 出力バンドル
 
 ```
