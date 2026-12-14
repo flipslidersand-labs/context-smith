@@ -292,7 +292,7 @@ impl GitRepo {
     }
 
     /// The canonicalized repository root (symlinks resolved).
-    pub fn canonical_root(&self) -> &Path {
+    pub(crate) fn canonical_root(&self) -> &Path {
         &self.canonical_root
     }
 

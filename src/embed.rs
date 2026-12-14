@@ -849,20 +849,10 @@ mod tests {
     }
 
     fn mem_db() -> Connection {
-        let conn = Connection::open_in_memory().unwrap();
-        conn.execute_batch(
-            "CREATE TABLE files (
-                 id INTEGER PRIMARY KEY, path TEXT, lang TEXT,
-                 blob_sha TEXT NOT NULL DEFAULT '', indexed_sha TEXT, size INTEGER NOT NULL DEFAULT 0
-             );
-             CREATE TABLE embeddings (
-                 file_id INTEGER PRIMARY KEY,
-                 vector  BLOB NOT NULL,
-                 content_sha TEXT
-             );
-             CREATE TABLE meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);",
-        )
-        .unwrap();
+        // Production schema (#525). Tests insert embeddings for ids that have no
+        // `files` row (to check they are not judged), so FKs are off.
+        let conn = crate::index_builder::IndexDb::schema_connection();
+        conn.execute_batch("PRAGMA foreign_keys = OFF;").unwrap();
         conn
     }
 
@@ -887,10 +877,10 @@ mod tests {
     fn search_vectors_skips_vector_of_edited_file() {
         let conn = mem_db();
         conn.execute_batch(
-            "INSERT INTO files (id, path, lang, blob_sha) VALUES
-                 (1, 'edited.rs', 'rust', 'new'),
-                 (2, 'same.rs', 'rust', 'same'),
-                 (3, 'forced.rs', 'rust', 'x');",
+            "INSERT INTO files (id, path, lang, blob_sha, size) VALUES
+                 (1, 'edited.rs', 'rust', 'new', 0),
+                 (2, 'same.rs', 'rust', 'same', 0),
+                 (3, 'forced.rs', 'rust', 'x', 0);",
         )
         .unwrap();
         // The stale vector of file 1 is the closest to the query.
@@ -924,9 +914,9 @@ mod tests {
     fn search_vectors_ranks_reembed_marked_vector_only_while_file_unchanged() {
         let conn = mem_db();
         conn.execute_batch(
-            "INSERT INTO files (id, path, lang, blob_sha) VALUES
-                 (1, 'edited.rs', 'rust', 'new'),
-                 (2, 'same.rs', 'rust', 'same');",
+            "INSERT INTO files (id, path, lang, blob_sha, size) VALUES
+                 (1, 'edited.rs', 'rust', 'new', 0),
+                 (2, 'same.rs', 'rust', 'same', 0);",
         )
         .unwrap();
         for (id, v, sha) in [
@@ -1144,7 +1134,7 @@ mod tests {
     fn fuse_seeds_with_status_not_fused_when_all_vectors_are_stale() {
         let conn = mem_db();
         conn.execute_batch(
-            "INSERT INTO files (id, path, lang, blob_sha) VALUES (1, 'a.rs', 'rust', 'new');",
+            "INSERT INTO files (id, path, lang, blob_sha, size) VALUES (1, 'a.rs', 'rust', 'new', 0);",
         )
         .unwrap();
         conn.execute(

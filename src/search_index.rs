@@ -361,13 +361,9 @@ mod tests {
     #[test]
     fn search_bm25_never_errors_on_ascii_punctuation() {
         use super::search_bm25;
-        let conn = rusqlite::Connection::open_in_memory().unwrap();
+        let conn = crate::index_builder::IndexDb::schema_connection();
         conn.execute_batch(
-            "CREATE VIRTUAL TABLE fts_path USING fts5(file_id UNINDEXED, path);
-             CREATE VIRTUAL TABLE fts_symbols USING fts5(file_id UNINDEXED, name);
-             CREATE VIRTUAL TABLE fts_body USING fts5(file_id UNINDEXED, content);
-             CREATE TABLE files (id INTEGER PRIMARY KEY, path TEXT);
-             INSERT INTO fts_body (file_id, content) VALUES (1, 'login 1 v0 4 0 auth');",
+            "INSERT INTO fts_body (file_id, content) VALUES (1, 'login 1 v0 4 0 auth');",
         )
         .unwrap();
 
@@ -398,13 +394,9 @@ mod tests {
         /// an FTS5 syntax error. Guards the whole input class, not known characters.
         #[test]
         fn search_bm25_only_fails_on_blank_task(task in proptest::prelude::any::<String>()) {
-            let conn = rusqlite::Connection::open_in_memory().unwrap();
+            let conn = crate::index_builder::IndexDb::schema_connection();
             conn.execute_batch(
-                "CREATE VIRTUAL TABLE fts_path USING fts5(file_id UNINDEXED, path);
-                 CREATE VIRTUAL TABLE fts_symbols USING fts5(file_id UNINDEXED, name);
-                 CREATE VIRTUAL TABLE fts_body USING fts5(file_id UNINDEXED, content);
-                 CREATE TABLE files (id INTEGER PRIMARY KEY, path TEXT);
-                 INSERT INTO fts_body (file_id, content) VALUES (1, 'login auth v0 4 0');",
+                "INSERT INTO fts_body (file_id, content) VALUES (1, 'login auth v0 4 0');",
             )
             .unwrap();
             let blank = super::sanitize_fts_query(&task).trim().is_empty();
@@ -413,18 +405,12 @@ mod tests {
         }
     }
 
-    fn fts_conn(docs: &[(i64, &str)]) -> rusqlite::Connection {
-        let conn = rusqlite::Connection::open_in_memory().unwrap();
-        conn.execute_batch(
-            "CREATE VIRTUAL TABLE fts_path USING fts5(file_id UNINDEXED, path);
-             CREATE VIRTUAL TABLE fts_symbols USING fts5(file_id UNINDEXED, name);
-             CREATE VIRTUAL TABLE fts_body USING fts5(file_id UNINDEXED, content);
-             CREATE TABLE files (id INTEGER PRIMARY KEY, path TEXT);",
-        )
-        .unwrap();
+    /// Production schema with `docs` in `files` + `fts_body` (#525).
+    fn prod_fts_conn(docs: &[(i64, &str)]) -> rusqlite::Connection {
+        let conn = crate::index_builder::IndexDb::schema_connection();
         for (id, text) in docs {
             conn.execute(
-                "INSERT INTO files (id, path) VALUES (?1, ?2)",
+                "INSERT INTO files (id, path, lang, blob_sha, size) VALUES (?1, ?2, 'rust', '', 0)",
                 rusqlite::params![id, format!("f{id:02}.rs")],
             )
             .unwrap();
@@ -437,10 +423,16 @@ mod tests {
         conn
     }
 
+    /// An index built before #631: the production schema minus `fts_cjk`.
+    fn fts_conn(docs: &[(i64, &str)]) -> rusqlite::Connection {
+        let conn = prod_fts_conn(docs);
+        conn.execute_batch("DROP TABLE fts_cjk;").unwrap();
+        conn
+    }
+
+    /// Current index: `fts_cjk` holds the bigrams of each doc's CJK text.
     fn fts_conn_cjk(docs: &[(i64, &str)]) -> rusqlite::Connection {
-        let conn = fts_conn(docs);
-        conn.execute_batch("CREATE VIRTUAL TABLE fts_cjk USING fts5(file_id UNINDEXED, content);")
-            .unwrap();
+        let conn = prod_fts_conn(docs);
         for (id, text) in docs {
             let grams = crate::tokenizer::cjk_index_text(text);
             if !grams.is_empty() {
@@ -548,8 +540,6 @@ mod tests {
         assert!(!note_for(&conn, "認証"));
         // empty table, current version (no file has CJK text): fine
         let conn = fts_conn_cjk(&[(1, "fn a() {}")]);
-        conn.execute_batch("CREATE TABLE meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);")
-            .unwrap();
         conn.execute(
             "INSERT INTO meta (key, value) VALUES ('extract_version', ?1)",
             [&version],
