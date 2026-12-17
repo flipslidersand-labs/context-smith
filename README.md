@@ -31,7 +31,7 @@ cargo install context-smith
 cargo install --path .
 ```
 
-Bundled dependencies (built automatically via the `bundled` feature): libgit2, SQLite, tree-sitter.
+Built from source by their crates (a C compiler is needed): libgit2, tree-sitter, and SQLite (SQLite via the default `bundled-sqlite` feature; build with `--no-default-features` to link the system `libsqlite3` instead).
 
 ## Usage
 
