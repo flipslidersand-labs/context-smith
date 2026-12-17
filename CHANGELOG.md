@@ -33,6 +33,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Internal: `Language` and `SymbolKind` moved from `src/lib.rs` to `src/language.rs`; behavior is unchanged (#546).
 - Internal: `GitRepo` and the path-safety checks (`read_within_root` and friends) moved from `src/lib.rs` to `src/git.rs`; behavior and the public API are unchanged (#547).
 - Internal: `SymbolExtractor` and the per-language symbol walkers (`collect_*`) moved from `src/lib.rs` to `src/extract.rs`; behavior and the public API are unchanged (#548).
+- Updated tree-sitter to 0.27, tree-sitter-rust to 0.24, and tree-sitter-go and tree-sitter-python to 0.25 (#668, #669, #686, #698).
 - docs: clarify that the index is built from HEAD (a file that is only `git add`ed is indexed after its first commit; a `git rm --cached` file is dropped on the next `index`) (#588).
 
 ### Removed
