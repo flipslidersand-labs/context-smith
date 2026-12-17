@@ -116,7 +116,7 @@ fn walk(
         return;
     }
     visit(node, src, out);
-    for i in 0..node.child_count() as u32 {
+    for i in 0..node.child_count() {
         if let Some(child) = node.child(i) {
             walk(child, src, out, depth + 1, truncated, visit);
         }
@@ -261,7 +261,7 @@ fn visit_go(node: tree_sitter::Node, src: &[u8], out: &mut Vec<(String, SymbolKi
             }
         }
         "type_declaration" => {
-            for i in 0..node.child_count() as u32 {
+            for i in 0..node.child_count() {
                 if let Some(spec) = node.child(i) {
                     if matches!(spec.kind(), "type_spec" | "type_alias") {
                         if let Some(name) = spec.child_by_field_name("name") {
