@@ -26,7 +26,7 @@ cargo install context-smith
 cargo install --path .
 ```
 
-依存ライブラリ（`bundled` フィーチャーで自動ビルド）: libgit2, SQLite, tree-sitter
+依存ライブラリは各 crate がソースからビルドする（C コンパイラが必要）: libgit2, tree-sitter, SQLite（SQLite は既定の `bundled-sqlite` フィーチャーによる。`--no-default-features` でビルドするとシステムの `libsqlite3` にリンクする）
 
 ## 使い方
 

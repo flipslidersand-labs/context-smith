@@ -33,7 +33,7 @@ contextsmith query --repo ./project --task "認証エラーを調査" --format j
 ## インデックスの格納場所
 
 `contextsmith index` は `{repo}/.contextsmith/index.db` に SQLite ファイルを生成する。
-このファイルには files / symbols / deps / meta / fts_path / fts_symbols / fts_body / fts_cjk がすべて含まれる(テーブルの定義は [data-model.md](./data-model.md))。
+このファイルには files / symbols / deps / meta / fts_path / fts_symbols / fts_body / fts_cjk / embeddings がすべて含まれる(embeddings に行が入るのは `remote-embed` のときだけ)(テーブルの定義は [data-model.md](./data-model.md))。
 
 小規模リポジトリ（目安: ソースコード 10MB 以下）であれば `index.db` を git 管理対象にして
 チームで共有できる。大規模リポジトリの場合は `.gitignore` に追加することを推奨する。
@@ -67,11 +67,13 @@ context.bundle/
 
 ### やらないこと (Phase 1)
 
-- ベクトル検索（埋め込みモデル）
+Phase 1 の時点の境界。その後の実装は下の表の Phase 6 と CHANGELOG を見る。
+
+- ベクトル検索（埋め込みモデル） — 後に Phase 6 で `remote-embed`(opt-in)として実装
 - Issue / PR 連携
 - DB スキーマ解析
 - MCP サーバー化
-- 増分インデックス
+- 増分インデックス — 後に実装済み(`blob_sha` と `indexed_sha` の差分で変更ファイルだけ再抽出)
 
 ## 成功条件
 
