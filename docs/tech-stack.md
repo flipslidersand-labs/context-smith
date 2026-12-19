@@ -11,8 +11,8 @@
 | クレート               | バージョン | 役割                                         | 選定理由                                        |
 | ---------------------- | ---------- | -------------------------------------------- | ----------------------------------------------- |
 | `git2`                 | 0.21       | Git リポジトリ走査・差分取得                 | libgit2 の Rust バインディング、GitHub API 不要 |
-| `tree-sitter`          | 0.26       | シンボル抽出・AST 解析                       | 多言語対応・インクリメンタル解析が強力          |
-| `tree-sitter-*` 文法   | 0.23〜0.25 | Rust / Python / Go / TypeScript / JavaScript / Ruby | tree-sitter の言語グラマー。python・go・javascript は 0.25、rust・typescript・ruby は 0.23（0.26 ランタイムで動く） |
+| `tree-sitter`          | 0.27       | シンボル抽出・AST 解析                       | 多言語対応・インクリメンタル解析が強力          |
+| `tree-sitter-*` 文法   | 0.23〜0.25 | Rust / Python / Go / TypeScript / JavaScript / Ruby | tree-sitter の言語グラマー。python・go・javascript は 0.25、rust は 0.24、typescript・ruby は 0.23（0.27 ランタイムで動く） |
 | `rusqlite`             | 0.41       | シンボル・インデックスの永続化、FTS5 による BM25 検索 | ファイル1つで完結。検索も同じ DB に置ける（ADR-003） |
 | `serde` / `serde_json` | 1          | citations.json・`query --format json` 出力   | derive で簡潔                                   |
 | `clap`                 | 4          | CLI                                          | derive マクロ                                   |
@@ -32,7 +32,7 @@ contextsmith index
 
 contextsmith build --task "..." --budget N
   ├── select (search_index)          FTS5 の BM25 でタスク関連ファイルをランキング
-  ├── dep_builder::bfs_expand        上位ファイルの依存を BFS 展開（select から呼ぶ）
+  ├── expand (bfs-capped / bfs)      上位ファイルの依存を BFS 展開（select から呼ぶ。CONTEXTSMITH_EXPAND で切替）
   ├── budget                         トークン数を計算しグリーディー選択
   └── bundle_writer                  Markdown + citations.json 出力
 ```
