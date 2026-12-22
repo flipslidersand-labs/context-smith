@@ -52,6 +52,8 @@ contextsmith index --repo ./my-project
 | `--out <PATH>` | `.contextsmith/index.db` | 出力先の上書き |
 | `--force` | off | 内容が変わっていないファイルも含めて全件再インデックス |
 
+`index.db` にはファイルの内容が入る。Unix では新しく作る `index.db` は権限 0600 になるが、親ディレクトリは umask のままで、既存のファイルの権限は変えない。`--out` は自分だけが使えるディレクトリに置くこと。
+
 ### 2. コンテキストバンドル生成
 
 ```bash
@@ -67,10 +69,10 @@ contextsmith build \
 |---|---|---|
 | `--repo <PATH>` | 必須 | 対象リポジトリのパス |
 | `--task <TEXT>` | 必須 | タスクの説明 |
-| `--budget <N>` | `30000` | トークン上限 |
+| `--budget <N>` | `30000` | バンドル全体のトークン上限(`task.md` + `relevant-code/`。見出しと差分を含む。差分は収まるように切り、ファイルを先に縮める)。ファイル本文が優先で、差分には残りだけが回り、まったく入らないときも `task.md` には `## Recent Diff` が省略の注記つきで出る。`task.md` の `Used` は実際の合計。予算が極端に小さく固定の見出しだけで超える場合は、本文と差分を落とし、`Used` が超過分を示す |
 | `--out <PATH>` | `context.bundle` | 出力ディレクトリ |
 | `--index <PATH>` | `{repo}/.contextsmith/index.db` | インデックスパス上書き(`--out` で作った場合に指定) |
-| `--explain` | off | task.md に BM25 スコアを表示 |
+| `--explain` | off | task.md に関連度スコアを表示 |
 | `--diff-commits <N>` | `3` | 差分に含める直近コミット数 |
 | `--no-embed` | off | インデックスに埋め込みがあっても意味検索シードを使わず BM25 のみにする(`remote-embed` feature 付きビルドでのみ有効) |
 
@@ -80,7 +82,7 @@ contextsmith build \
 context.bundle/
 ├── task.md           # タスク説明 + 選択ファイル一覧 + 直近 Git 差分
 ├── relevant-code/    # 選択されたファイルの内容（Markdown コードブロック）
-└── citations.json    # ファイルごとのスコア・トークン数（機械可読）
+└── citations.json    # ファイルごとのスコア・トークン数（機械可読）。直近の差分を含むときは末尾に `(recent diff)` の項目
 ```
 
 ### 3. クエリ（stdout・スクリプト/パイプ向け）
@@ -100,9 +102,9 @@ contextsmith query --repo . --task "認証エラー" --format md --explain
 |---|---|---|
 | `--repo <PATH>` | 必須 | 対象リポジトリのパス |
 | `--task <TEXT>` | 必須 | タスクの説明 |
-| `--budget <N>` | `30000` | トークン上限 |
+| `--budget <N>` | `30000` | バンドル全体のトークン上限(`task.md` + `relevant-code/`。見出しと差分を含む。差分は収まるように切り、ファイルを先に縮める)。ファイル本文が優先で、差分には残りだけが回り、まったく入らないときも `task.md` には `## Recent Diff` が省略の注記つきで出る。`task.md` の `Used` は実際の合計。予算が極端に小さく固定の見出しだけで超える場合は、本文と差分を落とし、`Used` が超過分を示す |
 | `--format <json\|md>` | `json` | 出力フォーマット |
-| `--explain` | off | BM25 スコア表示（md のみ） |
+| `--explain` | off | 関連度スコアを表示（md のみ） |
 | `--index <PATH>` | `{repo}/.contextsmith/index.db` | インデックスパス上書き |
 | `--no-embed` | off | インデックスに埋め込みがあっても意味検索シードを使わず BM25 のみにする(`remote-embed` feature 付きビルドでのみ有効) |
 
@@ -128,15 +130,15 @@ JSON 出力は `{ task, budget, used_tokens, files: [{ path, score, tokens, trun
 contextsmith index          contextsmith build
       │                           │
       ▼                           ▼
- [GitRepo.scan()]         [search_bm25()]       ← FTS5 UNION ALL
- [SymbolExtractor]        [bfs_expand()]        ← SQL ベース BFS
- [build_deps()]           [allocate()]          ← greedy budget
- [populate_fts()]         [write_bundle()]      ← Markdown + JSON
+ [GitRepo::scan_with_skipped()]  [search_bm25()]   ← FTS5 UNION ALL
+ [SymbolExtractor]               [expand()]        ← SQL ベース BFS(既定は bfs-capped)
+ [reindex_file_content()]        [allocate()]      ← greedy budget
+ [build_deps_in_tx()]            [write_bundle()]  ← Markdown + JSON
       │
       ▼
  .contextsmith/index.db (SQLite)
  ├── files        — パス・言語・作業ツリーの内容の blob SHA(未コミットの編集も索引に反映。対象は HEAD で追跡中のファイル)
- ├── symbols      — 関数/構造体/クラス名・行番号・スニペット
+ ├── symbols      — 関数/構造体/クラス名と種別
  ├── deps         — ファイル間の import 依存グラフ
  ├── meta         — repo_root・indexed_at
  ├── fts_path     — FTS5 (トークン化したファイルパス、BM25 weight ×3)
@@ -196,6 +198,22 @@ bare import(`react` など node_modules パッケージ)は依存グラフには
 | 4 | BM25 全文検索 (SQLite FTS5) | ✅ |
 | 5 | 予算配分 + バンドル出力 | ✅ |
 | 6 | 埋め込みシード + RRF 統合(opt-in の `remote-embed` feature。`EMBEDDING_SVC_URL` の外部埋め込みサービスを使う。ループバック以外への平文 `http://` は API キーとファイル本文が暗号化されずに送られるため、`EMBEDDING_ALLOW_INSECURE=1` が無ければ拒否する) | ✅(ローカル埋め込みモデルは未実装) |
+
+## 開発
+
+```bash
+cargo test           # テストを実行
+cargo clippy --all-targets
+cargo fmt --all --check
+```
+
+### リリース手順
+
+1. `Cargo.toml` の `version` を上げ、[CHANGELOG.md](./CHANGELOG.md) を更新する。
+2. タグを打って push する: `git tag vX.Y.Z && git push origin vX.Y.Z`。
+3. 公開する: `cargo publish`(`cargo login` で crates.io のトークンが必要。アカウントのメールアドレスは確認済みであること)。
+
+リリース履歴は [CHANGELOG.md](./CHANGELOG.md) を参照。
 
 ## ライセンス
 
