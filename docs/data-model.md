@@ -118,7 +118,7 @@ pub struct Citation {
           UNION ALL
           SELECT file_id, rank / MIN(rank) OVER () * 重み FROM fts_body    WHERE content MATCH ?
       ) GROUP BY file_id ORDER BY total DESC
-  → [DepBuilder BFS] 上位 N ファイルを seed に双方向 BFS（depth=2）
+  → [expand(src/expand.rs)] 上位 N ファイルを seed に双方向 BFS（depth=2。既定は bfs-capped）
       スコア減衰: parent_score × 0.5^depth
   → [BudgetAllocator] スコア降順に tokens を積み上げ、budget 超えたら打ち切り
   → [BundleWriter] Markdown + citations.json
