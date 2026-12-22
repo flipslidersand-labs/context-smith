@@ -108,7 +108,7 @@ contextsmith query --repo . --task "auth error" --format md --explain
 |---|---|---|
 | `--repo <PATH>` | required | Path to the target repository |
 | `--task <TEXT>` | required | Task description |
-| `--budget <N>` | `30000` | Token limit for the whole bundle (`task.md` + `relevant-code/`, incl. headers and the diff; the diff is cut to fit, files are shrunk first). File bodies take priority; the diff gets only what is left, and when none of it fits `task.md` still shows `## Recent Diff` with an omitted note. `Used` in `task.md` is the real total. If the fixed headers alone exceed a tiny budget, file bodies and diff are dropped and `Used` shows the overshoot |
+| `--budget <N>` | `30000` | Token limit for the selected file bodies only. Unlike `build`, headers and the file list are not counted, and no diff is output. `used_tokens` (JSON) and `Used` (md) are the sum of the listed files' tokens |
 | `--format <json\|md>` | `json` | Output format |
 | `--explain` | off | Show relevance scores (md format only) |
 | `--index <PATH>` | `{repo}/.contextsmith/index.db` | Index path override |
@@ -136,10 +136,10 @@ Only read when built with `--features remote-embed`. Without `EMBEDDING_SVC_URL`
 contextsmith index          contextsmith build
       │                           │
       ▼                           ▼
- [GitRepo.scan()]         [search_bm25()]       ← FTS5 UNION ALL
- [SymbolExtractor]        [bfs_expand()]        ← SQL-based BFS
- [build_deps()]           [allocate()]          ← greedy budget
- [populate_fts()]         [write_bundle()]      ← Markdown + JSON
+ [GitRepo::scan_with_skipped()]  [search_bm25()]   ← FTS5 UNION ALL
+ [SymbolExtractor]               [expand()]        ← SQL-based BFS (bfs-capped by default)
+ [reindex_file_content()]        [allocate()]      ← greedy budget
+ [build_deps_in_tx()]            [write_bundle()]  ← Markdown + JSON
       │
       ▼
  .contextsmith/index.db (SQLite)
