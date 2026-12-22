@@ -136,10 +136,10 @@ Only read when built with `--features remote-embed`. Without `EMBEDDING_SVC_URL`
 contextsmith index          contextsmith build
       │                           │
       ▼                           ▼
- [GitRepo.scan()]         [search_bm25()]       ← FTS5 UNION ALL
- [SymbolExtractor]        [bfs_expand()]        ← SQL-based BFS
- [build_deps()]           [allocate()]          ← greedy budget
- [populate_fts()]         [write_bundle()]      ← Markdown + JSON
+ [GitRepo::scan_with_skipped()]  [search_bm25()]   ← FTS5 UNION ALL
+ [SymbolExtractor]               [expand()]        ← SQL-based BFS (bfs-capped by default)
+ [reindex_file_content()]        [allocate()]      ← greedy budget
+ [build_deps_in_tx()]            [write_bundle()]  ← Markdown + JSON
       │
       ▼
  .contextsmith/index.db (SQLite)
