@@ -4,7 +4,7 @@ A skill (`SKILL.md`) and a thin wrapper (`ctx-select.sh`) that let Claude Code a
 
 ## Install
 
-Needs `contextsmith` >= 0.4.1 on `PATH` (`cargo install context-smith`; until 0.4.1 is published, build this repository with `cargo build --release` and set `CONTEXTSMITH_BIN`), `git`, `python3`.
+Needs `contextsmith` >= 0.4.1 on `PATH` (`cargo install context-smith`, or build this repository with `cargo build --release` and set `CONTEXTSMITH_BIN`), `git`, `python3`.
 
 ```bash
 mkdir -p ~/.claude/skills/ctx-select

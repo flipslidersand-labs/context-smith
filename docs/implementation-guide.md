@@ -53,7 +53,7 @@ contextsmith index --repo ./project
 ### 完成条件
 
 ```bash
-contextsmith build --task "認証エラー" --budget 10000 --explain
+contextsmith build --repo ./project --task "認証エラー" --budget 10000 --explain
 # src/auth/mod.rs (seed, BM25=0.82)
 #   └─▶ src/auth/jwt.rs (dep of mod.rs)
 #   └─▶ src/auth/session.rs (dep of mod.rs)
@@ -70,7 +70,7 @@ contextsmith build --task "認証エラー" --budget 10000 --explain
 ### 完成条件
 
 ```bash
-contextsmith build --task "JWT 有効期限チェック" --budget 20000
+contextsmith build --repo ./project --task "JWT 有効期限チェック" --budget 20000
 # Top-5: jwt.rs(0.91), auth.rs(0.74), session.rs(0.61), middleware.rs(0.53), config.rs(0.44)
 ```
 
@@ -86,7 +86,7 @@ contextsmith build --task "JWT 有効期限チェック" --budget 20000
 ### 完成条件
 
 ```bash
-contextsmith build --task "認証エラー" --budget 30000 --out ./context.bundle/
+contextsmith build --repo ./project --task "認証エラー" --budget 30000 --out ./context.bundle/
 # Used 28,412 / 30,000 tokens
 # Files: 7, Symbols: 43, Diff lines: 128
 ```
@@ -105,7 +105,7 @@ contextsmith build --task "認証エラー" --budget 30000 --out ./context.bundl
 ### 完成条件
 
 ```bash
-contextsmith build --task "ログイン後に session が null になる" --budget 30000
+contextsmith build --repo ./project --task "ログイン後に session が null になる" --budget 30000
 # BM25 単独より関連度が高いファイルが上位に来ることを評価セットで確認
 ```
 
