@@ -102,7 +102,7 @@ contextsmith query --repo . --task "認証エラー" --format md --explain
 |---|---|---|
 | `--repo <PATH>` | 必須 | 対象リポジトリのパス |
 | `--task <TEXT>` | 必須 | タスクの説明 |
-| `--budget <N>` | `30000` | バンドル全体のトークン上限(`task.md` + `relevant-code/`。見出しと差分を含む。差分は収まるように切り、ファイルを先に縮める)。ファイル本文が優先で、差分には残りだけが回り、まったく入らないときも `task.md` には `## Recent Diff` が省略の注記つきで出る。`task.md` の `Used` は実際の合計。予算が極端に小さく固定の見出しだけで超える場合は、本文と差分を落とし、`Used` が超過分を示す |
+| `--budget <N>` | `30000` | 選んだファイル本文だけのトークン上限。`build` と違い、見出しとファイル一覧は数えず、差分は出力しない。`used_tokens`(JSON)と `Used`(md)は、一覧のファイルのトークン数の合計 |
 | `--format <json\|md>` | `json` | 出力フォーマット |
 | `--explain` | off | 関連度スコアを表示（md のみ） |
 | `--index <PATH>` | `{repo}/.contextsmith/index.db` | インデックスパス上書き |
