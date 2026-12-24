@@ -343,6 +343,13 @@ impl IndexDb {
     }
 
     pub(crate) fn init_schema(&self) -> Result<()> {
+        // One write transaction, so that the column checks below and their
+        // `ALTER TABLE` cannot interleave with another process doing the same (#616).
+        let tx = rusqlite::Transaction::new_unchecked(
+            &self.conn,
+            rusqlite::TransactionBehavior::Immediate,
+        )
+        .context("Failed to begin schema transaction")?;
         self.conn.execute_batch(
             "CREATE TABLE IF NOT EXISTS files (
                 id          INTEGER PRIMARY KEY,
@@ -391,21 +398,17 @@ impl IndexDb {
         // Tracks the blob_sha at embed time so we can skip re-embedding unchanged files.
         self.add_column_if_missing("embeddings", "content_sha")?;
 
-        Ok(())
+        tx.commit().context("Failed to commit schema transaction")
     }
 
     /// Add a nullable TEXT column to `table` unless it already exists.
     fn add_column_if_missing(&self, table: &str, column: &str) -> Result<()> {
-        let exists: bool = self
-            .conn
-            .query_row(
-                "SELECT COUNT(*) FROM pragma_table_info(?1) WHERE name = ?2",
-                params![table, column],
-                |row| row.get::<_, i64>(0),
-            )
-            .unwrap_or(0)
-            > 0;
-        if !exists {
+        let found: i64 = self.conn.query_row(
+            "SELECT COUNT(*) FROM pragma_table_info(?1) WHERE name = ?2",
+            params![table, column],
+            |row| row.get(0),
+        )?;
+        if found == 0 {
             self.conn
                 .execute_batch(&format!("ALTER TABLE {table} ADD COLUMN {column} TEXT;"))?;
         }
@@ -702,10 +705,6 @@ fn build_index_with_scan(
 ) -> Result<IndexStats> {
     db.init_schema()?;
 
-    // An index built by a different extractor version (or a pre-versioning
-    // one with no record) is rebuilt through the same path as `--force`.
-    let mut force = force;
-    let mut wipe_fts = false;
     if force {
         // `--force` also recomputes embeddings: mark each vector "re-embed pending"
         // (`reembed:<sha>`, like `unreadable:<sha>` in the scan). `content_sha` no
@@ -718,29 +717,6 @@ fn build_index_with_scan(
              WHERE content_sha IS NOT NULL AND content_sha NOT LIKE 'reembed:%';",
         )?;
     }
-    {
-        // Only a missing row means "no version"; other errors (SQLITE_BUSY, ...)
-        // propagate instead of silently forcing a full re-index.
-        let stored = IndexDb::get_meta_on(db.connection(), EXTRACT_VERSION_KEY)?;
-        let has_files: i64 = db
-            .connection()
-            .query_row("SELECT COUNT(*) FROM files", [], |r| r.get(0))?;
-        if has_files > 0 && stored.as_deref() != Some(EXTRACT_VERSION.to_string().as_str()) {
-            if !force {
-                eprintln!("note: index built by an older extractor; rebuilding");
-            }
-            force = true;
-            // Older indexes keyed FTS rows by auto rowid; rowid-based deletes
-            // would miss them, so drop them inside the rebuild transaction
-            // (#480: a failed rebuild must keep the old FTS rows).
-            wipe_fts = true;
-        }
-    }
-
-    if force {
-        db.reset_indexed_sha()?;
-    }
-
     let (files, path_skipped) = scan()?;
     let mut stats = IndexStats::default();
     // Non-UTF-8 paths cannot be stored; they count as seen-but-skipped (#308).
@@ -766,9 +742,31 @@ fn build_index_with_scan(
 
     let mut file_paths: HashMap<i64, std::path::PathBuf> = HashMap::new();
 
-    // Cleanup + Pass 1 + Pass 2 run in this transaction; any `?` returns early and
-    // dropping `tx` rolls everything back.
-    if wipe_fts {
+    // Version check + cleanup + Pass 1 + Pass 2 + meta run in this transaction; any
+    // `?` returns early and dropping `tx` rolls everything back.
+
+    // An index built by a different extractor version (or a pre-versioning one with
+    // no record) is rebuilt in full. Read the version only under the write lock:
+    // another process may have finished the same rebuild while this one scanned, and
+    // wiping its FTS rows would leave them empty, since every file is then up to
+    // date and skipped below (#616).
+    // Only a missing row means "no version"; other errors (SQLITE_BUSY, ...)
+    // propagate instead of silently forcing a full re-index.
+    let stored = IndexDb::get_meta_on(db.connection(), EXTRACT_VERSION_KEY)?;
+    let has_files: i64 = db
+        .connection()
+        .query_row("SELECT COUNT(*) FROM files", [], |r| r.get(0))?;
+    let outdated = has_files > 0 && stored.as_deref() != Some(EXTRACT_VERSION.to_string().as_str());
+    if force || outdated {
+        db.reset_indexed_sha()?;
+    }
+    if outdated {
+        if !force {
+            eprintln!("note: index built by an older extractor; rebuilding");
+        }
+        // Older indexes keyed FTS rows by auto rowid; rowid-based deletes
+        // would miss them, so drop them inside the rebuild transaction
+        // (#480: a failed rebuild must keep the old FTS rows).
         db.connection().execute_batch(
             "DELETE FROM fts_path; DELETE FROM fts_symbols; DELETE FROM fts_body; DELETE FROM fts_cjk;",
         )?;
@@ -889,15 +887,8 @@ fn build_index_with_scan(
     // a failure never leaves new symbols with stale deps (#494). ---
     let go_modules = dep_builder::read_go_modules(repo, &git_index, &file_paths, &git_paths);
     dep_builder::build_deps_in_tx(db.connection(), &file_paths, &go_modules)?;
-    tx.commit()
-        .context("Failed to commit cleanup+Pass-1 transaction")?;
-
-    stats.deps_total = db
-        .connection()
-        .query_row("SELECT COUNT(*) FROM deps", [], |row| row.get::<_, i64>(0))?
-        as usize;
-
-    // --- Meta ---
+    // --- Meta: in the same transaction, so that the version stamp never lags behind
+    // the rows it describes (#616). ---
     let repo_root = repo.root().to_string_lossy().to_string();
     db.upsert_meta("repo_root", &repo_root)?;
     let indexed_at = std::time::SystemTime::now()
@@ -907,6 +898,13 @@ fn build_index_with_scan(
         .to_string();
     db.upsert_meta("indexed_at", &indexed_at)?;
     db.upsert_meta(EXTRACT_VERSION_KEY, &EXTRACT_VERSION.to_string())?;
+    tx.commit()
+        .context("Failed to commit cleanup+Pass-1 transaction")?;
+
+    stats.deps_total = db
+        .connection()
+        .query_row("SELECT COUNT(*) FROM deps", [], |row| row.get::<_, i64>(0))?
+        as usize;
 
     Ok(stats)
 }
@@ -2248,6 +2246,99 @@ mod tests {
             .map(|t| count(&db, &format!("SELECT COUNT(*) FROM {t}")))
             .collect();
         assert_eq!(before, rebuilt);
+    }
+
+    /// Another process finishes the version rebuild while this one is still
+    /// scanning. This one must not wipe the rebuilt FTS rows and then skip every
+    /// file as unchanged, which left the search tables empty for good (#616).
+    #[test]
+    fn build_index_keeps_fts_rebuilt_by_a_concurrent_index() {
+        let (_tmp, repo) = repo_with(&[
+            ("a.py", "import b\n\ndef alpha():\n    pass\n# 認証\n"),
+            ("b.py", "def beta():\n    pass\n"),
+        ]);
+        let dbdir = TempDir::new().unwrap();
+        let path = dbdir.path().join("idx.db");
+        let first = IndexDb::open(&path).unwrap();
+        let second = IndexDb::open(&path).unwrap();
+        build_index(&repo, &first, false).unwrap();
+        let tables = [
+            "files",
+            "symbols",
+            "deps",
+            "fts_path",
+            "fts_symbols",
+            "fts_body",
+            "fts_cjk",
+        ];
+        let counts = || -> Vec<i64> {
+            tables
+                .iter()
+                .map(|t| count(&first, &format!("SELECT COUNT(*) FROM {t}")))
+                .collect()
+        };
+        let before = counts();
+        assert!(before.iter().all(|n| *n > 0), "{tables:?}: {before:?}");
+        first.upsert_meta(EXTRACT_VERSION_KEY, "7").unwrap();
+
+        build_index_with_scan(&repo, &second, false, || {
+            let scanned = repo.scan_with_skipped();
+            build_index(&repo, &first, false).unwrap();
+            scanned
+        })
+        .unwrap();
+        assert_eq!(before, counts(), "row counts of {tables:?}");
+    }
+
+    /// The version stamp commits together with the rebuild: a gap between the two
+    /// would let a waiting process see the old version and rebuild again (#616).
+    #[test]
+    fn build_index_stamps_version_in_the_rebuild_transaction() {
+        let (_tmp, repo) = repo_with(&[("a.rs", "fn alpha() {}\n")]);
+        let db = mem_db();
+        build_index(&repo, &db, false).unwrap();
+        db.upsert_meta(EXTRACT_VERSION_KEY, "7").unwrap();
+        db.connection()
+            .execute_batch(
+                "DELETE FROM fts_body;
+                 CREATE TRIGGER fail_stamp BEFORE UPDATE ON meta
+                 WHEN NEW.key = 'extract_version'
+                 BEGIN SELECT RAISE(ABORT, 'forced failure'); END;",
+            )
+            .unwrap();
+        assert!(build_index(&repo, &db, false).is_err());
+        assert!(db.connection().is_autocommit());
+        assert_eq!(
+            count(&db, "SELECT COUNT(*) FROM fts_body"),
+            0,
+            "the rebuild was committed without its version stamp"
+        );
+    }
+
+    /// Two first runs on an older DB: the column check and the `ALTER TABLE` must
+    /// see the same schema, or the second run fails with "duplicate column" (#616).
+    #[test]
+    fn init_schema_waits_for_a_concurrent_column_migration() {
+        let dbdir = TempDir::new().unwrap();
+        let path = dbdir.path().join("idx.db");
+        let first = IndexDb::open(&path).unwrap();
+        first.init_schema().unwrap();
+        first
+            .connection()
+            .execute_batch("ALTER TABLE embeddings DROP COLUMN content_sha;")
+            .unwrap();
+        let second = IndexDb::open(&path).unwrap();
+        first
+            .connection()
+            .execute_batch("BEGIN IMMEDIATE; ALTER TABLE embeddings ADD COLUMN content_sha TEXT;")
+            .unwrap();
+        std::thread::scope(|s| {
+            let waiting = s.spawn(move || second.init_schema());
+            // Long enough for the other thread to reach the lock.
+            std::thread::sleep(std::time::Duration::from_millis(300));
+            first.connection().execute_batch("COMMIT").unwrap();
+            waiting.join().unwrap().unwrap();
+        });
     }
 
     #[test]
