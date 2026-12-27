@@ -199,6 +199,11 @@ bare import(`react` など node_modules パッケージ)は依存グラフには
 | 5 | 予算配分 + バンドル出力 | ✅ |
 | 6 | 埋め込みシード + RRF 統合(opt-in の `remote-embed` feature。`EMBEDDING_SVC_URL` の外部埋め込みサービスを使う。ループバック以外への平文 `http://` は API キーとファイル本文が暗号化されずに送られるため、`EMBEDDING_ALLOW_INSECURE=1` が無ければ拒否する) | ✅(ローカル埋め込みモデルは未実装) |
 
+## 分析
+
+- [分析](docs/analysis.md): 改修の指針・観点別の評価・改善点
+- [数字の推移](docs/metrics.csv): 週ごとのコミット・PR・Issue など
+
 ## 開発
 
 ```bash

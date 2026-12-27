@@ -205,6 +205,11 @@ Source: [bench/README.md](./bench/README.md#targets-and-current-status-147), mea
 | 5 | Budget allocation + bundle output | ✅ |
 | 6 | Embedding seeds + RRF fusion (opt-in `remote-embed` feature, remote embedding service via `EMBEDDING_SVC_URL`; plain `http://` to a non-loopback host is refused unless `EMBEDDING_ALLOW_INSECURE=1`, because the API key and file contents would be sent unencrypted) | ✅ (a local embedding model is not implemented) |
 
+## Analysis / 分析
+
+- [Analysis](docs/analysis.md) (Japanese): guidelines for changes, assessment, and improvements / 改修の指針・観点別の評価・改善点
+- [Metrics](docs/metrics.csv): weekly commits, pull requests, and issues / 週ごとのコミット・PR・Issue など
+
 ## Development
 
 ```bash
