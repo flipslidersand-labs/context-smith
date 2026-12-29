@@ -70,6 +70,7 @@ First version on crates.io since 0.4.1: it also contains everything listed under
 - `bench/fetch_cands.py --with-body` now also replaces non-ASCII home-directory names (`/home/josé` used to leak its last character) and Windows `C:\Users\<name>` / `C:/Users/<name>` paths, and keeps the sentence punctuation after a name; a name with a space is still cut at the space (#641).
 - With `remote-embed`, `index` no longer embeds a file that is empty or only whitespace (it drops that file's stored vector), and `select` no longer lets blank or unreadable files take the vector seeds: when they fill the top candidates the vector ranking is fetched again, deeper (up to 3000), so real files still become seeds (#635).
 - `bench/cands-*.json` no longer contain Windows home-directory paths that the old `private_paths_scrubbed` left in issue bodies; they were replaced in place with the current function, without re-fetching (#641).
+- Two `index` runs at the same time on an index built by an older version no longer leave the search tables empty while every file is marked as indexed (`query` and `build` then found nothing until `index --force`): the version is now checked, and stamped, inside the rebuild transaction. Two first runs at the same time no longer fail with `duplicate column name` (#616).
 
 ## [0.6.0] - 2026-11-23 (not published to crates.io)
 
