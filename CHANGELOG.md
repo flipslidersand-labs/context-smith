@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.7.0] - 2026-12-29
+
+First version on crates.io since 0.4.1: it also contains everything listed under 0.6.0 and 0.5.0, which were not published there. Upgrading from 0.4.1, the index is rebuilt once on the next `index` run.
+
 ### Breaking
 - With `remote-embed`, plain `http://` to a non-loopback `EMBEDDING_SVC_URL` is now refused (embeddings are skipped and BM25 is used, with the reason shown) unless `EMBEDDING_ALLOW_INSECURE=1`; the variable now allows the send instead of silencing a warning (#540).
 
@@ -450,7 +454,8 @@ Initial release. Published to [crates.io](https://crates.io/crates/context-smith
 - Short (<4 char) files are still selected when the budget allows (#17).
 - Slug collisions now produce distinct bundle output filenames (#20).
 
-[Unreleased]: https://github.com/flipslidersand-labs/context-smith/compare/v0.6.0...HEAD
+[Unreleased]: https://github.com/flipslidersand-labs/context-smith/compare/v0.7.0...HEAD
+[0.7.0]: https://github.com/flipslidersand-labs/context-smith/compare/v0.6.0...v0.7.0
 [0.6.0]: https://github.com/flipslidersand-labs/context-smith/compare/v0.4.1...v0.6.0
 [0.4.1]: https://github.com/flipslidersand-labs/context-smith/compare/v0.4.0...v0.4.1
 [0.4.0]: https://github.com/flipslidersand-labs/context-smith/compare/v0.3.0...v0.4.0
