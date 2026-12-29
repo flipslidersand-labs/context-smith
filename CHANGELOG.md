@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.7.0] - 2026-12-29
+
+First version on crates.io since 0.4.1: it also contains everything listed under 0.6.0 and 0.5.0, which were not published there. Upgrading from 0.4.1, the index is rebuilt once on the next `index` run.
+
 ### Breaking
 - With `remote-embed`, plain `http://` to a non-loopback `EMBEDDING_SVC_URL` is now refused (embeddings are skipped and BM25 is used, with the reason shown) unless `EMBEDDING_ALLOW_INSECURE=1`; the variable now allows the send instead of silencing a warning (#540).
 
@@ -66,6 +70,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `bench/fetch_cands.py --with-body` now also replaces non-ASCII home-directory names (`/home/josé` used to leak its last character) and Windows `C:\Users\<name>` / `C:/Users/<name>` paths, and keeps the sentence punctuation after a name; a name with a space is still cut at the space (#641).
 - With `remote-embed`, `index` no longer embeds a file that is empty or only whitespace (it drops that file's stored vector), and `select` no longer lets blank or unreadable files take the vector seeds: when they fill the top candidates the vector ranking is fetched again, deeper (up to 3000), so real files still become seeds (#635).
 - `bench/cands-*.json` no longer contain Windows home-directory paths that the old `private_paths_scrubbed` left in issue bodies; they were replaced in place with the current function, without re-fetching (#641).
+- Two `index` runs at the same time on an index built by an older version no longer leave the search tables empty while every file is marked as indexed (`query` and `build` then found nothing until `index --force`): the version is now checked, and stamped, inside the rebuild transaction. Two first runs at the same time no longer fail with `duplicate column name` (#616).
 
 ## [0.6.0] - 2026-11-23 (not published to crates.io)
 
@@ -449,7 +454,8 @@ Initial release. Published to [crates.io](https://crates.io/crates/context-smith
 - Short (<4 char) files are still selected when the budget allows (#17).
 - Slug collisions now produce distinct bundle output filenames (#20).
 
-[Unreleased]: https://github.com/flipslidersand-labs/context-smith/compare/v0.6.0...HEAD
+[Unreleased]: https://github.com/flipslidersand-labs/context-smith/compare/v0.7.0...HEAD
+[0.7.0]: https://github.com/flipslidersand-labs/context-smith/compare/v0.6.0...v0.7.0
 [0.6.0]: https://github.com/flipslidersand-labs/context-smith/compare/v0.4.1...v0.6.0
 [0.4.1]: https://github.com/flipslidersand-labs/context-smith/compare/v0.4.0...v0.4.1
 [0.4.0]: https://github.com/flipslidersand-labs/context-smith/compare/v0.3.0...v0.4.0
