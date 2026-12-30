@@ -51,7 +51,7 @@ jobs:
   test-no-default:
     name: test (no-default-features / system SQLite)
     # 公開リポ: org の runner 方針の標準形 (既定値なし)。変数は ubuntu-latest (GitHub-hosted) で固定
-    runs-on: ${{ vars.GATE_RUNNER }}
+    runs-on: ${{ github.event.pull_request && github.event.pull_request.head.repo.full_name != github.repository && 'ubuntu-latest' || vars.GATE_RUNNER }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
@@ -77,7 +77,7 @@ jobs:
   adapter:
     name: adapter (Claude Code skill)
     # 公開リポ: org の runner 方針の標準形。変数は ubuntu-latest (GitHub-hosted) で固定
-    runs-on: ${{ vars.GATE_RUNNER }}
+    runs-on: ${{ github.event.pull_request && github.event.pull_request.head.repo.full_name != github.repository && 'ubuntu-latest' || vars.GATE_RUNNER }}
     # rust の完了を待たない: adapter は自前で release ビルドするので依存は無い (#197)
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
@@ -106,7 +106,7 @@ jobs:
   # 必要な確認(tarball を作って展開先で build)だけを行う `cargo package` にした。
   package:
     name: package (cargo package)
-    runs-on: ${{ vars.GATE_RUNNER }}
+    runs-on: ${{ github.event.pull_request && github.event.pull_request.head.repo.full_name != github.repository && 'ubuntu-latest' || vars.GATE_RUNNER }}
     permissions:
       contents: read
     steps:
@@ -130,7 +130,7 @@ jobs:
   bench-unittest:
     name: bench (python unittest)
     # 公開リポ: org の runner 方針の標準形。変数は ubuntu-latest (GitHub-hosted) で固定
-    runs-on: ${{ vars.GATE_RUNNER }}
+    runs-on: ${{ github.event.pull_request && github.event.pull_request.head.repo.full_name != github.repository && 'ubuntu-latest' || vars.GATE_RUNNER }}
     permissions:
       contents: read
     steps:
