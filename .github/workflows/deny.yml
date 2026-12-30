@@ -17,7 +17,7 @@ permissions:
 jobs:
   deny:
     # 公開リポ: org の runner 方針の標準形 (既定値なし)。変数は ubuntu-latest (GitHub-hosted) で固定
-    runs-on: ${{ vars.GATE_RUNNER }}
+    runs-on: ${{ github.event.pull_request && github.event.pull_request.head.repo.full_name != github.repository && 'ubuntu-latest' || vars.GATE_RUNNER }}
     timeout-minutes: 10
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
