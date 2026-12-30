@@ -1,0 +1,13 @@
+# betterleaks が作り物の値として無視する値の fingerprint(SHA-256)。テストの固定値だけを書く。
+# generic-credential-uri src/embed.rs:1968
+30c952fab122c3f9759f02a6d95c3758b246b4fee239957b2d4fee46e26170c4
+# generic-credential-uri src/embed.rs:2133
+30c952fab122c3f9759f02a6d95c3758b246b4fee239957b2d4fee46e26170c4
+# generic-credential-uri src/embed.rs:2153
+30c952fab122c3f9759f02a6d95c3758b246b4fee239957b2d4fee46e26170c4
+# generic-credential-uri src/embed.rs:2157
+30c952fab122c3f9759f02a6d95c3758b246b4fee239957b2d4fee46e26170c4
+# generic-credential-REDACTEDri src/embed.rs:2167
+30c952fab122c3f9759f02a6d95c3758b246b4fee239957b2d4fee46e26170c4
+# generic-credential-REDACTEDri src/embed.rs:2190
+658cf45ff0157d89083618bce4743824889a619468833b7665ea5d2061541dcd
